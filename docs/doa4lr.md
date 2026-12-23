@@ -171,7 +171,7 @@ alpha_select    = 1
 | Setting | What it does |
 |---|---|
 | `hidden_costumes` | `1` adds the costumes that are on the disc but cannot normally be picked |
-| `alpha_select` | `1` adds Alpha-152 to the character select screen |
+| `alpha_select` | `1` adds Alpha-152 to the character select screen. She takes the place of Random, and Random moves to the last slot |
 | `tag_all_stages` | `1` allows every stage in tag and team battles |
 | `keep_debris` | `1` keeps broken pieces of the stage on the floor |
 | `costume_rows` | How many costumes the list shows at once, from 1 to 10 |
