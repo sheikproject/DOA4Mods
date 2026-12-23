@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.8.5"
+#define PLUGIN_VERSION  "1.8.6"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -4765,7 +4765,7 @@ static void ApplyVisible(void)
     s_vis_dirty = FALSE;
 }
 
-static BOOL s_alphaGridOk, s_alphaGridOn;  /* alpha_select switchable / Alpha on the grid now */
+static BOOL s_alphaGridOk;               /* alpha_select switchable */
 static BOOL s_stage_list_on;              /* the plugin's stage list is in (tag_all_stages switchable) */
 static void ApplyAlphaGrid(void);
 static void ApplyTagStages(void);
@@ -5157,7 +5157,7 @@ static void ResetState(void)
     s_bgmOrigOk = FALSE;
     memset(s_hid_n, 0, sizeof s_hid_n);
     s_vis_dirty = FALSE;
-    s_alphaGridOk = s_alphaGridOn = FALSE;
+    s_alphaGridOk = FALSE;
     s_stage_list_on = FALSE;
     s_game_sizes_ok = FALSE;
     s_sel_bad_frames = 0;
@@ -6038,7 +6038,6 @@ static BOOL PatchAlphaSelect(void)
             return Log("alpha_select: grid data differs from Rev 1, not switchable"), FALSE;
     if (G8(G_SLOT23_SHOWN) != 0) return Log("alpha_select: slot 23 already shown, not switchable"), FALSE;
     s_alphaGridOk = TRUE;
-    s_alphaGridOn = FALSE;
     ApplyAlphaGrid();
     if (s_opt_alpha) Log("alpha_select: Alpha-152 on grid slot 22, RANDOM on slot 23");
     return TRUE;
@@ -6048,13 +6047,15 @@ static BOOL PatchAlphaSelect(void)
 static void ApplyAlphaGrid(void)
 {
     DWORD i;
-    if (!s_alphaGridOk || s_alphaGridOn == s_opt_alpha) return;
+    if (!s_alphaGridOk) return;
+    /* slot 23 itself has to be RANDOM: A on it looks for a 0xFF entry in the grid (825250AC) and does nothing
+     * without one. The game fills slot 23 from the special entry when it starts (82A3DCB0), maybe after the
+     * plugin: so written again each time character select opens. The special entry (locked slots) stays. */
     for (i = 0; i < 0x28; i++) {
         G8(G_GRID_SLOT22 + i) = s_opt_alpha ? ALPHA_SLOT_NEW[i] : ALPHA_SLOT_OLD[i];
-        G8(G_SPECIAL_ENTRY + i) = s_opt_alpha ? ALPHA_SLOT_OLD[i] : SPECIAL_SLOT_OLD[i];  /* slot 23: RANDOM / hidden */
+        G8(G_GRID_SLOT22 + 0x28 + i) = s_opt_alpha ? ALPHA_SLOT_OLD[i] : SPECIAL_SLOT_OLD[i];
     }
     G8(G_SLOT23_SHOWN) = s_opt_alpha ? 1 : 0;
-    s_alphaGridOn = s_opt_alpha;
 }
 
 /* words the patch changes, with their Rev 1 values */
