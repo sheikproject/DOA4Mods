@@ -24,8 +24,14 @@ def _open(url, timeout=20):
 
 
 def get(path):
-    with _open(API + path) as r:
-        return json.load(r)
+    for last in (False, True):      # the site sometimes drops a connection: one more try
+        try:
+            with _open(API + path) as r:
+                return json.load(r)
+        except OSError:
+            if last:
+                raise
+            time.sleep(1)
 
 
 def clean(text):
@@ -57,13 +63,27 @@ def mods():
     return out
 
 
-def details(mod_id):
-    d = get('Mod/%d/ProfilePage' % mod_id)
+def details(mod_id, d=None):
+    d = d or get('Mod/%d/ProfilePage' % mod_id)
     files = [dict(id=f['_idRow'], name=f['_sFile'], size=f['_nFilesize'], url=f['_sDownloadUrl'], md5=f.get('_sMd5Checksum', ''),
                   note=clean(f.get('_sDescription', '')), downloads=f.get('_nDownloadCount', 0),
                   bad=f.get('_sAnalysisResult') not in ('ok', 'clean', '', None), added=f.get('_tsDateAdded', 0))
              for f in d.get('_aFiles') or []]
     return dict(text=clean(d.get('_sText')), summary=clean(d.get('_sDescription')), downloads=d.get('_nDownloadCount', 0), files=files)
+
+
+def linked(file_id, mod_id):
+    """(mod, file) of a 1-click link, looked up on GameBanana"""
+    d = get('Mod/%d/ProfilePage' % mod_id)
+    if (d.get('_aGame') or {}).get('_idRow') != GAME:
+        raise ValueError('this mod is not for Dead or Alive 4')
+    f = next((f for f in details(mod_id, d)['files'] if f['id'] == file_id), None)
+    if not f:
+        raise ValueError('this file is not on the mod page any more')
+    if f['bad']:
+        raise ValueError('GameBanana says this file is unsafe')
+    return dict(id=mod_id, name=d['_sName'], author=(d.get('_aSubmitter') or {}).get('_sName', ''),
+                url='https://gamebanana.com/mods/%d' % mod_id), f
 
 
 def picture(url, cache):
