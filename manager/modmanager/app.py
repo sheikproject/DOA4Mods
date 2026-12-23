@@ -21,6 +21,7 @@ import gamebanana as GB
 import gamedata as G
 import mods as M
 import newini
+import oneclick
 import shine
 from lights import SELECT as LIGHTS
 from ini import Section
@@ -74,6 +75,7 @@ class App(TexTab, MusicTab):
         self.work, self.results = queue.Queue(), queue.Queue()
         self.gb = dict(mods=None, error=None, sel=0, info={}, pics={}, busy=None, wanted=set())
         self.problems, self.lib = [], None
+        self.inbox, self.link_next, self.link_go = None, 0, None
         self.pad_last, self.pad_next = 0, 0
         self.skin = None
         self.files = None
@@ -208,6 +210,7 @@ class App(TexTab, MusicTab):
             if self.toast and time.time() > self.toast[2]:
                 self.toast, self.dirty = None, True
             self.pad()
+            self.link_tick()
             if self.dirty:
                 self.dirty = False
                 self.redraw()
@@ -1459,6 +1462,57 @@ class App(TexTab, MusicTab):
                     self.ask_heads(ask)
         self.later(job, done)
 
+    # 1-click links of the website
+    def link_tick(self):
+        if not self.inbox or not self.lib or self.modal or self.gb['busy'] or time.time() < self.link_next:
+            return
+        self.link_next = time.time() + .3
+        if self.link_go:            # Install was chosen
+            (m, f), self.link_go = self.link_go, None
+            self.gb['sel'] = next((i for i, x in enumerate(self.gb['mods'] or []) if x['id'] == m['id']), self.gb['sel'])
+            return self.gb_install(m, f)
+        link = self.inbox.take()
+        if link is None:
+            return
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        try:
+            file, mod = oneclick.parse(link)
+        except ValueError as e:
+            return self.say('Nothing was installed: %s' % e, RED, 10)
+        self.say('Looking up the mod on GameBanana...', WHITE, 30)
+        self.link_next = time.time() + 60     # one link at a time
+
+        def done(v, e):
+            self.link_next, self.toast = 0, None
+            if e:
+                return self.say('Nothing was installed: %s' % e, RED, 10)
+            self.link_ask(*v)
+        self.later(lambda: GB.linked(file, mod), done)
+
+    def link_ask(self, m, f):
+        if self.modal:      # something else was opened in the meantime: asked when it is closed
+            return self.root.after(300, lambda: None if self.closed else self.link_ask(m, f))
+
+        def go():
+            self.go(BANANA)
+            self.link_go = (m, f)
+        left = self.gb_state(m)[1]
+        self.modal = dict(kind='menu', title='INSTALL MOD', lines=[
+            '%s by %s' % (m['name'], m['author']), 'File: %s (%.1f MB)' % (f['name'], f['size'] / 1048576), 'Mods folder: %s' % self.lib.folder] +
+            (['This mod is already installed. Installing it again replaces it.'] if left else []),
+            items=[('Install', go), ('Cancel', None)], sel=0)
+        self.dirty = True
+
+    def change_oneclick(self):
+        try:
+            on = oneclick.registered()
+            (oneclick.unregister if on else oneclick.register)()
+            self.say('1-click install is off' if on else "1-click install is on. GameBanana's 1-click buttons for Dead or Alive 4 now open this program")
+        except OSError as e:
+            self.say('Windows did not allow this change: %s' % e, RED, 8)
+
     def gb_take_out(self, rec, left):
         for n in left:
             s = self.lib.ini.find(n)
@@ -1518,6 +1572,7 @@ class App(TexTab, MusicTab):
             v = self.option(key)
             out.append((label, {'0': 'Off', '1': 'On'}.get(v, v) if values == '01' else v, tip,
                         lambda d, key=key, values=values: self.change_option(key, values, d)))
+        out.append(('1-click install', 'On' if oneclick.registered() else 'Off', "Lets the 1-click buttons on GameBanana's website open this program. It asks before it installs anything", lambda d: self.change_oneclick()))
         out.append(('Mods folder', str(self.lib.folder), 'The folder with your mods. Click to choose a different one', lambda d: self.ask_mods()))
         out.append(('Game folder', self.conf.get('game', ''), "Your copy of the game, used for the menus and for previews of the game's costumes", lambda d: self.ask_game()))
         return out
@@ -1532,7 +1587,7 @@ class App(TexTab, MusicTab):
         for i, (label, value, tip, change) in enumerate(rows):
             if i == len(G.OPTIONS):
                 y += 12
-            b = (46, y, 694, y + 36)
+            b = (46, y, 694, y + 35)
             hot = self.hit(b, lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(1)), tip, ('opt', i))
             on = i == self.row[OPTIONS]
             if on or hot:
@@ -1548,7 +1603,7 @@ class App(TexTab, MusicTab):
             else:
                 t = value if s.width(value, 16) < 440 else '..' + value[-1 * max(1, int(len(value) * 420 / s.width(value, 16))):]
                 s.text(im, 680, y + 10, t, 16, DIM, 'r')
-            y += 40
+            y += 36
         self.btn(im, (52, BOTTOM - 72, 342, BOTTOM - 44), 'EXPORT MODELS FROM .AFS...', self.export_afs, "Copy models out of the game's .afs files (chrone.afs, stg.afs ...), so you can open them in Blender")
         self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'UNDO', self.undo, 'Undo the last change to your mod list', enabled=bool(self.lib.undo))
         self.btn(im, (202, BOTTOM - 36, 342, BOTTOM - 8), 'OPEN FOLDER', self.open_folder, 'Open the mods folder in Windows')
@@ -2046,7 +2101,13 @@ def main(argv=None):
     ap.add_argument('--game', help='the game folder (.afs files or extracted dat)')
     ap.add_argument('--exe', help='doa4pc.exe, for the preview')
     ap.add_argument('--settings', default=str(HERE.parent / 'doa4_mod_manager.json'))
-    a = ap.parse_args(argv)
+    ap.add_argument('--link', help="a 1-click link of GameBanana's website")
+    a = ap.parse_args(oneclick.cut(sys.argv[1:] if argv is None else argv))
+    inbox = oneclick.Inbox(Path(a.settings).parent) if sys.platform == 'win32' else None
+    if a.link and inbox:
+        inbox.put(a.link)
+        if not inbox.first:     # the manager that is open takes it
+            return None
     if sys.platform == 'win32':
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -2054,6 +2115,12 @@ def main(argv=None):
             pass
     root = tk.Tk()
     app = App(root, a.settings, a.mods, a.game, a.exe)
+    app.inbox = inbox
+    try:
+        if inbox and oneclick.registered() not in (None, oneclick.command()):
+            oneclick.register()     # turned on before, and the program was moved since
+    except OSError:
+        pass
     if app.start():
         root.mainloop()
     return app
