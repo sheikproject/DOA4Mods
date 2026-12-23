@@ -1,0 +1,38 @@
+doa4mods for Xenia
+
+You need Xenia Canary or Xenia Edge, and Dead or Alive 4 Rev 1 with its
+original default.xex.
+
+1. Close Xenia.
+
+2. Find your Xenia folder. It is the one with the config file:
+   xenia-canary.config.toml or xenia-edge.config.toml
+
+   Canary:  usually the folder with xenia_canary.exe
+   Edge:    usually Documents\Xenia
+            (with a portable.txt file next to the .exe, the folder of the .exe)
+
+3. Copy the "plugins" folder from this zip into that folder.
+
+4. Open the config file with Notepad and change these lines:
+     allow_plugins = true
+     writable_code_segments = true
+   If there is a line called enable_early_precompilation, set it to false.
+
+5. Turn off other Xenia patches for Dead or Alive 4 and start the game.
+   The first time, the plugin makes this folder with a new doa4lr.ini in it:
+     plugins\544307D1\DOA4Mods
+
+6. Add your mods to that folder and to doa4lr.ini, or use the mod manager.
+   doa4lr_example.ini is an example. To try it, copy it to DOA4Mods and rename it
+   to doa4lr.ini. Restart the game after you add mods.
+
+It does not load?
+   Check that "plugins" is next to the config file.
+   When it loads, it makes plugins\544307D1\doa4mods_log.txt
+
+"Could not save"?
+   Do not keep Xenia in Program Files. Right-click the plugins folder, open
+   Properties and turn off "Read-only".
+
+Do not use this doa4mods.xex on a console.

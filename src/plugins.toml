@@ -1,0 +1,9 @@
+title_name = "DEAD OR ALIVE 4 (Rev1)"
+title_id = "544307D1"
+
+[[plugin]]
+    name = "doa4mods"
+    file = "doa4mods.xex"
+    hash = "E47F5EFDC8F954EB" # the unmodified Rev 1 default.xex
+    desc = "DOA4 mod plugin"
+    is_enabled = true

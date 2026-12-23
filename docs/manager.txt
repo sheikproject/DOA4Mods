@@ -1,0 +1,21 @@
+DOA4 Mod Manager
+
+Start DOA4ModManager.exe. You do not need to install anything else.
+You need Windows 10 or 11 (64-bit) and your own copy of the game.
+
+1. Choose your game folder. It is the one with default.xex and the .afs files.
+2. Choose your DOA4Mods folder. If it has no doa4lr.ini, the manager makes a
+   new one and adds the costumes and stages it finds there.
+
+The manager never changes the game's own files.
+
+Windows may say it does not know this program. Click "More info", then
+"Run anyway".
+
+The first start takes a few seconds. The program unpacks to
+%LOCALAPPDATA%\DOA4ModManager and keeps its settings there. To remove it,
+delete that folder.
+
+If cloth or hair looks wrong in the preview, your default.xex may be encrypted.
+Make an unencrypted copy named default_.xex next to it:
+  xextool -e u -c b -o default_.xex default.xex

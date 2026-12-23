@@ -1,0 +1,14 @@
+doa4mods for consoles with DashLaunch
+
+1. Copy doa4mods.xex to your hard drive or USB drive.
+2. Add it to a free plugin line in launch.ini:
+     [Plugins]
+     plugin5 = Hdd:\doa4mods.xex
+   Use Usb:\doa4mods.xex if it is on a USB drive.
+3. Make a folder called DOA4Mods on that drive.
+4. Restart the console and start the game. The plugin makes a new doa4lr.ini
+   in that folder.
+5. Add your mods to the folder and to doa4lr.ini, or use the mod manager.
+   doa4lr_example.ini is an example. To try it, copy it to DOA4Mods and rename it
+   to doa4lr.ini.
+6. Restart the game after you add mods.
