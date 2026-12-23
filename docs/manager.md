@@ -22,7 +22,7 @@ If your mods are on the console, copy the `DOA4Mods` folder to your PC, make you
 | Specular Editor | Change the shine of each part of a costume |
 | Textures | Paint or replace textures and see the result on the model right away |
 | Stages | Add, turn off or remove stages |
-| Music | Add your own songs and choose who uses them |
+| Music | Add your own songs and choose who uses them. See the [music guide](music.md) |
 | GameBanana | Download and install mods |
 | Options | Change the plugin settings and export models from the game |
 
