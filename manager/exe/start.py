@@ -67,7 +67,8 @@ def check(out, model):
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == '--check':
         return check(sys.argv[2], sys.argv[3:7])
-    old_versions()
+    if '--link' not in sys.argv:
+        old_versions()
     from app import main as run
     run(['--settings', str(HOME / 'doa4_mod_manager.json')] + sys.argv[1:])
 
