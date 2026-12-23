@@ -24,6 +24,8 @@ def _open(url, timeout=20):
 
 
 def get(path):
+    # copies of the answer that are kept on the way are not wanted: a new address each time
+    path += '%s_t=%d' % ('&' if '?' in path else '?', time.time_ns() // 10 ** 6)
     for last in (False, True):      # the site sometimes drops a connection: one more try
         try:
             with _open(API + path) as r:
@@ -48,10 +50,23 @@ def _picture(media):
 
 
 def mods():
-    """every mod of the game, newest first"""
-    out = []
+    """every mod of the game, newest first. The site keeps an old list for some page sizes (its count of the mods
+    is right): with mods missing, other sizes are asked too"""
+    best = []
+    for size in (50, 30, 25, 40, 20):
+        out, count = _mods(size)
+        if len(out) > len(best):
+            best = out
+        if len(best) >= count:
+            break
+    return best
+
+
+def _mods(size):
+    out, count = [], 0
     for page in range(1, 20):
-        d = get('Mod/Index?_nPerpage=30&_nPage=%d&_aFilters%%5BGeneric_Game%%5D=%d' % (page, GAME))
+        d = get('Mod/Index?_nPerpage=%d&_nPage=%d&_aFilters%%5BGeneric_Game%%5D=%d' % (size, page, GAME))
+        count = d['_aMetadata'].get('_nRecordCount') or 0
         for r in d['_aRecords']:
             out.append(dict(id=r['_idRow'], name=r['_sName'], author=(r.get('_aSubmitter') or {}).get('_sName', ''),
                             likes=r.get('_nLikeCount', 0), views=r.get('_nViewCount', 0), version=r.get('_sVersion', ''),
@@ -60,7 +75,7 @@ def mods():
                             category=(r.get('_aRootCategory') or {}).get('_sName', ''), picture=_picture(r.get('_aPreviewMedia'))))
         if d['_aMetadata'].get('_bIsComplete') or not d['_aRecords']:
             break
-    return out
+    return out, count
 
 
 def details(mod_id, d=None):
