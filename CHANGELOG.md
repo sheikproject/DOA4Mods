@@ -1,4 +1,9 @@
+[CHANGELOG.md](https://github.com/user-attachments/files/36782535/CHANGELOG.md)
 # Changes
+
+## 1.8.5
+- The Mods menu and the mod manager always show the newest mods. GameBanana sometimes sends an old list.
+- Mod manager: supports GameBanana's 1-click install links. Turn it on in Options.
 
 ## 1.8.4
 - Remove now deletes all the files of a mod and its lines in `doa4lr.ini`. Files used by another costume are kept.
@@ -6,8 +11,7 @@
 - Mod manager: the body and head of a costume can be edited, exported and replaced separately.
 - Mod manager: transparent textures are shown correctly.
 - Mod manager: Remove also deletes the files.
-- Mod manager: supports GameBanana's 1-click install links. Turn it on in Options.
-  
+
 ## 1.8.2
 - Xenia: changes can be saved when the mods are in the game folder.
 - If there is no `doa4lr.ini`, the plugin makes one.
