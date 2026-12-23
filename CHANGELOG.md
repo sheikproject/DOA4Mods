@@ -1,4 +1,3 @@
-[CHANGELOG.md](https://github.com/user-attachments/files/36782535/CHANGELOG.md)
 # Changes
 
 ## 1.8.5
