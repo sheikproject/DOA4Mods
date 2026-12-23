@@ -6,7 +6,8 @@
 - Mod manager: the body and head of a costume can be edited, exported and replaced separately.
 - Mod manager: transparent textures are shown correctly.
 - Mod manager: Remove also deletes the files.
-
+- Mod manager: supports GameBanana's 1-click install links. Turn it on in Options.
+  
 ## 1.8.2
 - Xenia: changes can be saved when the mods are in the game folder.
 - If there is no `doa4lr.ini`, the plugin makes one.
