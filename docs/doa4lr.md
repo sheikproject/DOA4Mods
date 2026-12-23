@@ -38,6 +38,28 @@ hair  = kasAA, kasBA, my_hair.tpr/my_hair.cat
 
 For your own files, write the `.tpr`, then `/`, then the `.cat`.
 
+### Heads with one .tpr and several .cat files
+
+Four characters have heads that share one `.tpr` file and only change the `.cat` file:
+
+| Character | `.tpr` | `.cat` files |
+|---|---|---|
+| Helena | helAA | helAA, helAB, helAC, helAD, helAE |
+| Kokoro | hakAA | hakAA, hakAB, hakAC, hakAD, hakAE, hakAF, hakAG |
+| Lei Fang | leiCA | leiCA, leiCB, leiCC, leiCD, leiCE, leiCF, leiCG |
+| Hitomi | korAA | korAA, korAB |
+
+Write the `.tpr` name, then `/`, then the `.cat` name. If both names are the same, write it once:
+
+```ini
+[helena_bows]
+char  = 7
+model = hel00
+hair  = helAA, helAA/helAB, helAA/helAC, helAA/helAD, helAA/helAE
+```
+
+This also works with only one head: `hair = helAA/helAC`. Use `hair` for this, not `extra`.
+
 ### Characters
 
 | Number | Character | Files | Heads and hair |
@@ -160,4 +182,4 @@ alpha_select    = 1
 
 On Rev 1, choose the song of each character in the Music menu. The game saves your choices under `[bgm]`.
 
-To use custom songs, put `bgm_stream.xsb` and `bgm_stream.xwb` in the `DOA4Mods` folder. You need both files.
+To use custom songs, put `bgm_stream.xsb` and `bgm_stream.xwb` in the `DOA4Mods` folder. You need both files. The [music guide](music.md) explains how to make them.
