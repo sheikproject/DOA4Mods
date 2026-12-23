@@ -203,4 +203,6 @@ See [docs/building.md](docs/building.md).
 
 This is a fan project. It is not connected to Koei Tecmo, Team Ninja or Microsoft. The game is not included, and you need your own copy.
 
+Made with help from Claude, I tested everything on a real Xbox 360 console, so let me know if it works correctly in Xenia.
+
 The small menu font is DejaVu Sans Bold ([license](https://dejavu-fonts.github.io/License.html)).
