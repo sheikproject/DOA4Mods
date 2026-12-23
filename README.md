@@ -21,7 +21,7 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 
 **In-game menus**
 - **Mods:** turn mods on or off, preview them, remove them, or download new ones from GameBanana.
-- **Music:** choose the fight song of each character. Custom songs are supported.
+- **Music:** choose the fight song of each character. You can add your own songs too. See the [music guide](docs/music.md).
 - **Alpha Editor and Material Editor:** change colors and shine on the character select screen and save the result as a new costume.
 - **Extra settings** in Settings > Game > Others.
 
