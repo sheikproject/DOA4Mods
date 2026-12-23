@@ -1,6 +1,8 @@
 # Changes
 
 ## 1.8.5
+- With Alpha-152 on the select screen, pressing A on Random works again. Random is the last slot.
+- Locked fighters no longer look like Random when Alpha-152 is on.
 - The Mods menu and the mod manager always show the newest mods. GameBanana sometimes sends an old list.
 - Mod manager: supports GameBanana's 1-click install links. Turn it on in Options.
 
