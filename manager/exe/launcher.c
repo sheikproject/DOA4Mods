@@ -143,6 +143,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, wchar_t *args, int show)
     UnmapViewOfFile(view), CloseHandle(map);
     SetEnvironmentVariableW(L"DOA4MM_HOME", home);
     SetEnvironmentVariableW(L"DOA4MM_NEAR", near_);
+    SetEnvironmentVariableW(L"DOA4MM_EXE", me);
     swprintf_s(cmd, 8192, L"\"%s\\python\\pythonw.exe\" -B \"%s\\app\\start.py\" %s", dir, dir, args);
     if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, near_, &si, &pi)) return stop(L"The program could not be started.");
     if (s_wnd) {
