@@ -62,18 +62,27 @@ Use the costume names with `model`, and the head names with `extra` or `hair`.
 
 Characters with `-` in the last column have their head as part of the costume. They cannot use `extra` or `hair`.
 
-### Color versions of a head
+### Heads with one .tpr and several .cat files
 
-Some heads have other versions that use the same model. Write the head, then `/`, then the version:
+Four characters have heads that share one `.tpr` file and only change the `.cat` file:
 
-| Character | Head | Versions |
+| Character | `.tpr` | `.cat` files |
 |---|---|---|
-| Helena | helAA | helAB, helAC, helAD, helAE |
-| Kokoro | hakAA | hakAB, hakAC, hakAD, hakAE, hakAF, hakAG |
-| Lei Fang | leiCA | leiCB, leiCC, leiCD, leiCE, leiCF, leiCG |
-| Hitomi | korAA | korAB |
+| Helena | helAA | helAA, helAB, helAC, helAD, helAE |
+| Kokoro | hakAA | hakAA, hakAB, hakAC, hakAD, hakAE, hakAF, hakAG |
+| Lei Fang | leiCA | leiCA, leiCB, leiCC, leiCD, leiCE, leiCF, leiCG |
+| Hitomi | korAA | korAA, korAB |
 
-For example: `hair = helAA, helAA/helAB, helAA/helAC`
+Write the `.tpr` name, then `/`, then the `.cat` name. If both names are the same, write it once:
+
+```ini
+[helena_bows]
+char  = 7
+model = hel00
+hair  = helAA, helAA/helAB, helAA/helAC, helAA/helAD, helAA/helAE
+```
+
+This also works with only one head: `hair = helAA/helAC`. Use `hair` for this, not `extra`.
 
 ## NPC models
 
