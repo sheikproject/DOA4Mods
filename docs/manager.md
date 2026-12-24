@@ -28,6 +28,14 @@ If your mods are on the console, copy the `DOA4Mods` folder to your PC, make you
 
 **Remove** takes a mod out of `doa4lr.ini` and moves its files to the Windows Recycle Bin. Use **Turn off** if you only want to hide it.
 
+## Updates
+
+The manager looks for a new version when it starts. If there is one, a window shows what changed. Press **Update now** and it downloads the new version, installs it and restarts.
+
+You can open this window from **Options > Updates**. There you can also turn off the check at start.
+
+This only updates the manager. The plugin on your console updates itself from the game's main menu.
+
 ## Problems
 
 **Windows says it does not know the program**
