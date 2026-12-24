@@ -9,17 +9,20 @@ You need Windows 10 or 11 (64-bit) and your own copy of the game.
 
 The manager never changes the game's own files.
 
-Music: to make small XMA music files, put xma2encode.exe (from the Xbox 360
-XDK) next to DOA4ModManager.exe. It is not included because it belongs to
-Microsoft. Without it, use the PCM format. For .mp3, .ogg and .flac songs, put
-vgmstream in a folder called vgmstream next to DOA4ModManager.exe.
+GameBanana: open the GameBanana tab, choose a mod and press Install. To also use
+the 1-click buttons on the website, open Options and set 1-click install to On.
+The buttons only show up after GameBanana turns them on for this game.
+
+Music: xma2encode.exe is included. It makes small XMA music files. Keep it next
+to DOA4ModManager.exe, so the manager can find it. For .mp3, .ogg and .flac
+songs, put vgmstream in a folder called vgmstream next to DOA4ModManager.exe.
 
 Windows may say it does not know this program. Click "More info", then
 "Run anyway".
 
 The first start takes a few seconds. The program unpacks to
 %LOCALAPPDATA%\DOA4ModManager and keeps its settings there. To remove it,
-delete that folder.
+set 1-click install to Off in Options, then delete that folder.
 
 If cloth or hair looks wrong in the preview, your default.xex may be encrypted.
 Make an unencrypted copy named default_.xex next to it:
