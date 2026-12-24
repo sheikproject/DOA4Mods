@@ -32,7 +32,33 @@ A version you build yourself works, but those pictures and some menu text will b
 
 ### Size limit
 
-The DashLaunch version must not be larger than `0xE0000` bytes in memory, and it is already at that size. If it gets larger, it can overlap other plugins.
+The DashLaunch version must not be larger than `0xE0000` bytes in memory, and it is very close to that size. If it gets larger, it can overlap other plugins.
+
+### Updates
+
+The plugin gets its updates from the `update` folder of the GitHub repo. `update.txt` in that folder is signed, and the plugin refuses anything that was not signed with the right key.
+
+If you publish your own version, make your own key and put its public half in the plugin before you build:
+
+```
+openssl genrsa -out private.pem 2048
+python tools/sign_update.py --header private.pem src/update_key.h
+```
+
+Also change the address (`UPD_SITE`) in `src/upd_core.h`, and `REPO` in `manager/modmanager/updater.py`. After building, make the `update` folder:
+
+```
+python tools/sign_update.py . private.pem build
+```
+
+Never upload `private.pem`. Anyone who has it can make updates that the plugin accepts.
+
+### Publishing a new version
+
+1. Change `PLUGIN_VERSION` in `src/doa4mods.c` and `VERSION` in `manager/modmanager/updater.py`, and add the changes to `CHANGELOG.md`.
+2. Build, then make the `update` folder.
+3. Publish a release. Its tag must be the version, such as `v1.9`, and the manager's file must be called `DOA4ModManager.zip`.
+4. Upload `CHANGELOG.md` and the whole `update` folder to the repo. From then on, the plugin offers the new version.
 
 ## Mod manager
 
