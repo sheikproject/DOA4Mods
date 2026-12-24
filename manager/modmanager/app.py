@@ -76,6 +76,7 @@ class App(TexTab, MusicTab):
         self.gb = dict(mods=None, error=None, sel=0, info={}, pics={}, busy=None, wanted=set())
         self.problems, self.lib = [], None
         self.inbox, self.link_next, self.link_go = None, 0, None
+        self.deaf = 0                      # keys typed in the browser when a link comes in are not for this window
         self.pad_last, self.pad_next = 0, 0
         self.skin = None
         self.files = None
@@ -1474,6 +1475,7 @@ class App(TexTab, MusicTab):
         link = self.inbox.take()
         if link is None:
             return
+        self.deaf = time.time() + 1
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
@@ -1482,10 +1484,10 @@ class App(TexTab, MusicTab):
         except ValueError as e:
             return self.say('Nothing was installed: %s' % e, RED, 10)
         self.say('Looking up the mod on GameBanana...', WHITE, 30)
-        self.link_next = time.time() + 60     # one link at a time
+        self.link_next = self.deaf = time.time() + 60     # one link at a time
 
         def done(v, e):
-            self.link_next, self.toast = 0, None
+            self.link_next, self.toast, self.deaf = 0, None, time.time() + 1
             if e:
                 return self.say('Nothing was installed: %s' % e, RED, 10)
             self.link_ask(*v)
@@ -1499,10 +1501,11 @@ class App(TexTab, MusicTab):
             self.go(BANANA)
             self.link_go = (m, f)
         left = self.gb_state(m)[1]
+        self.deaf = time.time() + 1
         self.modal = dict(kind='menu', title='INSTALL MOD', lines=[
             '%s by %s' % (m['name'], m['author']), 'File: %s (%.1f MB)' % (f['name'], f['size'] / 1048576), 'Mods folder: %s' % self.lib.folder] +
             (['This mod is already installed. Installing it again replaces it.'] if left else []),
-            items=[('Install', go), ('Cancel', None)], sel=0)
+            items=[('Install', go), ('Cancel', None)], sel=1)
         self.dirty = True
 
     def change_oneclick(self):
@@ -1915,6 +1918,8 @@ class App(TexTab, MusicTab):
                 rows[h[3][1]][3](1 if up else -1)
 
     def on_key(self, e):
+        if time.time() < self.deaf:
+            return
         ctrl = e.state & 4
         if ctrl and e.keysym.lower() == 'v' and self.modal and self.modal['kind'] == 'text':
             try:
@@ -2113,7 +2118,17 @@ def main(argv=None):
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+    if sys.platform == 'win32':
+        try:    # the taskbar shows the window's picture, not Python's
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('doa4mods.ModManager')
+        except (AttributeError, OSError):
+            pass
     root = tk.Tk()
+    if os.environ.get('DOA4MM_EXE'):
+        try:    # the windows use the picture of DOA4ModManager.exe
+            root.iconbitmap(default=os.environ['DOA4MM_EXE'])
+        except tk.TclError:
+            pass
     app = App(root, a.settings, a.mods, a.game, a.exe)
     app.inbox = inbox
     try:
