@@ -153,6 +153,20 @@ Each plugin zip has a file called `doa4lr_example.ini`. To try it, copy it to `D
 
 [The full guide](docs/doa4lr.md) has the character numbers, stages, looks and all settings. The same example is [here](example/doa4lr.ini).
 
+## Updates
+
+On Rev 1, the main menu has a small window with your version, your type of installation and the list of changes. It also tells you when there is a new version.
+
+Press **Y** to open the update window, then **A** to install the new version. The plugin knows if you use DashLaunch, no DashLaunch or Xenia, and downloads the right file. Restart the console afterwards, or only the game if you do not use DashLaunch.
+
+The old version stays next to the new one as `doa4mods.xex.bak`.
+
+The plugin only connects to GitHub to look for updates. To turn this off, open `doa4mods_update.txt` in your `DOA4Mods` folder and change `check 1` to `check 0`.
+
+The mod manager looks for updates when it starts. You can turn that off in **Options > Updates**.
+
+Versions before 1.9 cannot update themselves, so install 1.9 by hand.
+
 ## Making your own mods
 
 To make or edit costumes and stages in Blender, use the [DOA4 Blender plugin](https://github.com/sheikproject/Various-Blender-Plugins/tree/main/DOA4/io_scene_doa4). It opens the game's model files and saves them back, ready for the `DOA4Mods` folder.
