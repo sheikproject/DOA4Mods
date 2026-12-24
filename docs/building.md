@@ -43,3 +43,5 @@ python manager/build_exe.py
 ```
 
 The result is `build\manager\DOA4ModManager.zip`.
+
+Two things from the released zip are not in this source code: `xma2encode.exe`, and the picture of the program. To give your own version a picture, save it as `manager/exe/icon.ico`.
