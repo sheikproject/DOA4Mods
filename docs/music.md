@@ -7,12 +7,12 @@ You can add your own songs to the game and choose which fighter uses them. The m
 | File | Do I need it? | Where to get it |
 |---|---|---|
 | `bgm_stream.xsb` and `bgm_stream.xwb` | Yes | The `Sound` folder of your game |
-| `xma2encode.exe` | Only for small XMA files | The Xbox 360 development kit (XDK) |
+| `xma2encode.exe` | Only for small XMA files | Included in `DOA4ModManager.zip` |
 | `vgmstream-cli.exe` | Only for songs that are not `.wav`, `.adx` or `.xma` | [vgmstream.org](https://vgmstream.org) |
 
-`xma2encode.exe` is not included because it belongs to Microsoft. You can add music without it.
+`xma2encode.exe` belongs to Microsoft. It is part of the Xbox 360 development kit (XDK). You can also add music without it.
 
-**Where to put the programs:** put `xma2encode.exe` in the same folder as `DOA4ModManager.exe`, and the manager finds it. Do the same with vgmstream: extract it to a folder called `vgmstream` next to `DOA4ModManager.exe`.
+**Where to put the programs:** keep `xma2encode.exe` in the same folder as `DOA4ModManager.exe`, so the manager can find it. For vgmstream, extract it to a folder called `vgmstream` next to `DOA4ModManager.exe`.
 
 You can also press **FILES...** in the Music tab and choose `xma2encode.exe` yourself.
 
