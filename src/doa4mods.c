@@ -27,19 +27,22 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.8.6"
+#define PLUGIN_VERSION  "1.9"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
 /* DOA4_XENIA: Xenia's own plugin loader (plugins\544307D1\plugins.toml) loads it and holds
  * the game's main thread until DllMain returns. Never for a console. */
 #define LOADED_BY "Xenia plugin"
+#define UPD_KIND "xenia"
 #define THREAD_FLAGS 0
 #elif defined(DOA4_TITLE)
 #define LOADED_BY "loaded by the patched default.xex"
+#define UPD_KIND "no_dashlaunch"
 #define THREAD_FLAGS 0          /* the game's thread: it ends with the game */
 #else
 #define LOADED_BY "DashLaunch plugin"
+#define UPD_KIND "dashlaunch"
 #define THREAD_FLAGS 2          /* system thread, so it keeps running across title changes */
 #endif
 #define DOA4_TITLE_ID   0x544307D1
@@ -196,6 +199,7 @@ static const char *const DRIVES[] = { "\\Device\\Harddisk0\\Partition1\\", "\\De
 static const char *const DRIVE_NAMES[] = { "Hdd", "Usb", "Game" };
 #define NUM_DRIVES 3
 #endif
+static HANDLE s_module;     /* this plugin (DllMain) */
 static char g_modsDir[64];  /* "<drive>DOA4Mods\", chosen by FindModsDir */
 
 static LONG RawOpenPath(const char *path, DWORD access, DWORD disposition, HANDLE *h)
@@ -6607,7 +6611,8 @@ static DWORD WINAPI MainThread(LPVOID param)
     s_debris = (DebrisParams (*)[32])MemAlloc(MAX_STAGES * 32 * sizeof(DebrisParams));
     s_sec_names = (char (*)[48])MemAlloc(MAX_SECS * 48);
     s_moves = (MoveParams (*)[16])MemAlloc(MAX_STAGES * 16 * sizeof(MoveParams));
-    if (!s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves) return 0;
+    s_saveMat = (MatLine *)MemAlloc(MAX_MAT_PARTS * sizeof *s_saveMat);
+    if (!s_saveMat || !s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves) return 0;
     memset(s_moves, 0, MAX_STAGES * 16 * sizeof(MoveParams));
     memset(s_sec_names, 0, MAX_SECS * 48);
     memset(s_fences, 0, MAX_STAGES * 30 * sizeof(FenceParams));
@@ -6734,7 +6739,7 @@ static void KeepCrashFilter(void) {}
 
 BOOL APIENTRY DllMain(HANDLE module, DWORD reason, LPVOID reserved)
 {
-    (void)module;
+    s_module = module;
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         HANDLE th;

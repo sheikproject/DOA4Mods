@@ -537,7 +537,9 @@ static DWORD TlsRead(Tls *t, BYTE *p, DWORD n)
     return k;
 }
 
-/* ---- HTTP: GET url, the body to sink; addresses of gamebanana.com only */
+/* ---- HTTP: GET url, the body to sink; addresses of gamebanana.com only, or GitHub's files for the updater */
+static BOOL s_netHub;     /* the address asked for is on GitHub */
+#define NET_HUB "raw.githubusercontent.com"
 typedef BOOL (*HttpSink)(void *ctx, const BYTE *p, DWORD n, DWORD total);
 
 static BOOL HttpHost(const char *url, char *host, DWORD size, const char **path)
@@ -550,6 +552,7 @@ static BOOL HttpHost(const char *url, char *host, DWORD size, const char **path)
     host[n] = 0;
     *path = e;
     if (strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != n) return FALSE;
+    if (s_netHub) return !_stricmp(host, NET_HUB);
     return n >= 14 && !_stricmp(host + n - 14, site) && (n == 14 || host[n - 15] == '.');
 }
 
@@ -600,10 +603,11 @@ static BOOL HttpGet(const char *url0, HttpSink sink, void *ctx)
     head = (char *)buf + 4096, url = head + 4096;
     _snprintf(url, 1023, "%s", url0);
     url[1023] = 0;
+    s_netHub = !strncmp(url, "https://" NET_HUB "/", sizeof "https://" NET_HUB);
     for (hop = 0, again = TRUE; again && hop < 5; hop++) {
         again = FALSE;
         if (!HttpHost(url, host, sizeof host, &path)) {
-            s_netErr = "the link does not go to GameBanana";
+            s_netErr = s_netHub ? "the link does not go to GitHub" : "the link does not go to GameBanana";
             break;
         }
         if (!NetConnect(host)) break;

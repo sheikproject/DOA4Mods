@@ -330,11 +330,12 @@ static void ModsService(void)
 {
     DWORD job = s_mdJob;
     SvService();
+    UpdService();
     if (job && job < JOB_LIST) {
         s_mdJob = JOB_NONE;
         ModsRun(job);
     }
-    if (s_mdOpen && !s_mdNet) {
+    if (s_mdOpen && !s_mdNet && !s_updRun) {
         s_mdNet = TRUE;
         if (!MdThread(NetThread, 0x10000, THREAD_PRIORITY_NORMAL, 4)) {
             Log("mods: no thread for the network");

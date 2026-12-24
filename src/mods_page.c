@@ -122,6 +122,7 @@ static NetFn xStartup, xWsaStartup, xSocket, xClose, xIoctl, xSetOpt, xConnect, 
 static SendToFn xSendTo;
 static SOCKET s_sock = INVALID_SOCKET;
 static const char *s_netErr;         /* net_core.h's */
+static BOOL s_netHub;                /* net_core.h's */
 static volatile BOOL s_netStop;
 
 static BOOL NetStart(void)
@@ -261,9 +262,9 @@ static BOOL NetConnect(const char *host)
     if (!NetStart()) return FALSE;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET, a.sin_port = 443;
-    s_netErr = "cannot find GameBanana. Check your internet connection";
+    s_netErr = s_netHub ? "cannot find GitHub. Check your internet connection" : "cannot find GameBanana. Check your internet connection";
     if ((a.sin_addr.s_addr = NetAddress(host)) == 0) return FALSE;
-    s_netErr = "cannot connect to GameBanana";
+    s_netErr = s_netHub ? "cannot connect to GitHub" : "cannot connect to GameBanana";
     for (i = 0; i < n && !s_netStop; i++) {
         int r, w = 0;
         s_way = NET_WAYS + (first + i) % n;
@@ -333,6 +334,7 @@ static void NetSeed(BYTE out[32]);
 #include "net_core.h"
 #include "pack_core.h"
 #include "mod_core.h"
+#include "update.c"
 #pragma optimize("", on)
 #include "view_core.h"
 #include "nik_core.h"

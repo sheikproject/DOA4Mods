@@ -27,7 +27,8 @@
 #include "menu_font.h"
 #include "game_font.h"
 #include "lifebar_icons.h"
-#define FONT_GAME_END (MENU_FONT_H + GAME_FONT_H)
+#define FONT_GAP 2
+#define FONT_GAME_END (MENU_FONT_H + GAME_FONT_H + GAME_FONT_H / GAME_CELL * FONT_GAP)
 #define FONT_TEX_H (FONT_GAME_END + LIFEBAR_TEX_H)  /* the plugin font, DOA4's small font, the lifebar pictures */
 
 #define G_BACKBUFFER_W   T(0x8357D0D0)
@@ -119,7 +120,7 @@ static MatTouch (*s_touch)[MAT_TOUCH];  /* [4], allocated in MainThread */  /* m
 static DWORD s_touchN[4];
 static volatile DWORD s_kbWhat = 2;     /* what the keyboard's name is for (SAVE_NEW / SAVE_MAT_NEW) */
 static DWORD s_saveKind;
-static MatLine s_saveMat[MAX_MAT_PARTS];
+static MatLine *s_saveMat;  /* MAX_MAT_PARTS, allocated in MainThread */
 static DWORD s_saveMatN;
 
 #define FV(a) (*(volatile float *)(a))
@@ -143,6 +144,13 @@ static void SvDraw(void);
 static void SvCamera(DWORD base);
 static void SvInstall(void);
 static BOOL s_mdOpen;                  /* 0.99: the MODS page (mods_page.c); it opens, slides and closes like the music page */
+static BOOL s_upOpen;                  /* 1.9: the update window (update.c) */
+static void UpdDraw(void);
+static void UpdInput(WORD b, WORD pressed);
+static BOOL UpdTick(WORD pressed);
+static BOOL UpdSmallOn(void);
+static void UpdSmall(void);
+static void UpdReset(void);
 static void ModsOpen(void);
 static void ModsDraw(void);
 static void ModsInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad);
@@ -235,8 +243,12 @@ static BOOL MenuFontInit(void)
     while (p < MENU_FONT_W * MENU_FONT_H) s_fontTexels[p++] = 0;
     /* DOA4's text font (spBase, the menu descriptions / subtitles) under it: 4-bit alpha runs */
     for (i = 0; i < sizeof GAME_FONT_RLE; i++)
-        for (n = 0; n <= (DWORD)(GAME_FONT_RLE[i] >> 4) && p < MENU_FONT_W * FONT_GAME_END; n++)
+        for (n = 0; n <= (DWORD)(GAME_FONT_RLE[i] >> 4) && p < MENU_FONT_W * FONT_GAME_END; n++) {
             s_fontTexels[p++] = (DWORD)((GAME_FONT_RLE[i] & 15) * 17) << 24 | 0x00FFFFFF;
+            /* empty lines between the rows of letters: they touched, and a scaled letter showed a line of the one above */
+            if ((p - MENU_FONT_W * MENU_FONT_H) % (MENU_FONT_W * (GAME_CELL + FONT_GAP)) == MENU_FONT_W * GAME_CELL)
+                for (k = 0; k < MENU_FONT_W * FONT_GAP; k++) s_fontTexels[p++] = 0;
+        }
     while (p < MENU_FONT_W * FONT_TEX_H) s_fontTexels[p++] = 0;
     /* the lifebar pictures (ARGB4444 -> 8888), LIFEBAR_PER_ROW side by side */
     for (k = 0; k < LIFEBAR_N; k++) {
@@ -288,9 +300,9 @@ static BOOL MenuFontInit(void)
     }
     for (i = 0; i < GAME_GLYPHS; i++) {
         s_fontRects[MENU_GLYPHS + i].u0 = GAME_GLYPH[i][0];
-        s_fontRects[MENU_GLYPHS + i].v0 = (short)(MENU_FONT_H + GAME_GLYPH[i][1]);
+        s_fontRects[MENU_GLYPHS + i].v0 = (short)(MENU_FONT_H + GAME_GLYPH[i][1] + GAME_GLYPH[i][1] / GAME_CELL * FONT_GAP);
         s_fontRects[MENU_GLYPHS + i].u1 = (short)(GAME_GLYPH[i][0] + GAME_GLYPH[i][2]);
-        s_fontRects[MENU_GLYPHS + i].v1 = (short)(MENU_FONT_H + GAME_GLYPH[i][1] + GAME_CELL);
+        s_fontRects[MENU_GLYPHS + i].v1 = (short)(s_fontRects[MENU_GLYPHS + i].v0 + GAME_CELL);
     }
     for (i = 0; i < LIFEBAR_N; i++) {
         SprRectEntry *r = &s_fontRects[MENU_GLYPHS + GAME_GLYPHS + i];
@@ -567,7 +579,8 @@ static int BaseGlyph(char c)
     if (c >= 'A' && c <= 'Z') return 5 + c - 'A';
     if (c >= 'a' && c <= 'z') return 31 + c - 'a';
     if (c >= '0' && c <= '9') return 57 + c - '0';
-    return c == ',' ? 68 : c == '.' ? 69 : c == ':' ? 72 : c == '\'' ? 73 : c == '-' ? 78 : -1;
+    return c == ',' ? 68 : c == '.' ? 69 : c == ':' ? 72 : c == '\'' ? 73 : c == '-' ? 78 :
+           c == ';' ? 71 : c == '"' ? 74 : c == '!' ? 75 : c == '?' ? 76 : c == '+' ? 77 : c == '/' ? 80 : c == '<' ? 85 : c == '>' ? 86 : c == '(' ? 83 : c == ')' ? 84 : -1;
 }
 
 static float BaseTextW(const char *s, float k)
@@ -743,6 +756,7 @@ static void OptionsDraw(void)  /* 0.94: only the music page (the BACK + LB panel
 {
     if (s_muOpen) MusicDraw();
     else if (s_mdOpen) ModsDraw();
+    else if (s_upOpen) UpdDraw();
 }
 
 static void EditorDraw(void)
@@ -1491,6 +1505,7 @@ static void OptionsClose(void)
     if (s_muOpen) MuStopPreview();
     s_muOpen = FALSE;
     s_mdOpen = FALSE;
+    s_upOpen = FALSE;
     s_menuBlock[s_optOwner] = TRUE;
     if (s_bgmChanged) {
         for (c = 0; c < BGM_SLOTS; c++)
@@ -1927,6 +1942,13 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
     pressed = (WORD)(b & ~prev[user]);
     prev[user] = b;
     if (!s_optOpen) {
+        if (UpdTick(pressed)) {
+            s_optOpen = s_upOpen = TRUE;
+            s_optOwner = user;
+            s_optUndrawn = 0;
+            s_menuBlock[user] = TRUE;
+            return TRUE;
+        }
         if ((pressed & XINPUT_GAMEPAD_A) && !s_menuOpen && !s_viewOpen && !s_fontFailed && !s_kbState &&
             (MainMenuOn(MM_ID) || (mods = MainMenuOn(MM_ID_MODS)))) {
             s_optOpen = TRUE;
@@ -1950,6 +1972,7 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
         }
         return FALSE;
     }
+    if (s_upOpen) s_optOwner = user;   /* any controller */
     if (user != s_optOwner) return TRUE;
     if (++s_optUndrawn > 90) {  /* nothing drawn (no 2D pass here): never a hidden pad-eater */
         OptionsClose();
@@ -2007,6 +2030,10 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
     }
     if (s_mdOpen) {
         ModsInput(b, pressed, pad);
+        return TRUE;
+    }
+    if (s_upOpen) {
+        UpdInput(b, pressed);
         return TRUE;
     }
     OptionsClose();
@@ -2233,6 +2260,12 @@ static void Hook_FlushQueue(void)
             EditorDraw();
             s_menuUndrawn = 0;
         }
+        G8(G_SPR_CLIP) = clip;
+    } else if (UpdSmallOn()) {  /* 1.9: the small window of the main menu, only pictures of spBase */
+        BYTE clip = G8(G_SPR_CLIP);
+        s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
+        G8(G_SPR_CLIP) = 0;
+        UpdSmall();
         G8(G_SPR_CLIP) = clip;
     }
     ((VoidFn)Tramp_FlushQueue)();
@@ -2516,6 +2549,7 @@ static void MenuReset(void)
     s_optChanged = FALSE;
     s_muOpen = FALSE;
     s_mdOpen = FALSE;
+    UpdReset();
     s_sv = SV_OFF;
     s_netStop = s_packStop = TRUE;  /* a download still running ends */
     s_bgmChanged = FALSE;
