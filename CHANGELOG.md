@@ -5,7 +5,7 @@
 - New small window in the main menu with your version, your type of installation and the list of changes. Press Y to open the update window.
 - Fixed small lines next to some letters in the Mods menu.
 - Mod manager: the same list is in Options > Updates.
-- 
+  
 ## 1.8.5
 - With Alpha-152 on the select screen, pressing A on Random works again. Random is the last slot.
 - Locked fighters no longer look like Random when Alpha-152 is on.
