@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +24,7 @@ import mods as M
 import newini
 import oneclick
 import shine
+import updater
 from lights import SELECT as LIGHTS
 from ini import Section
 from music_tab import MusicTab
@@ -76,10 +78,13 @@ class App(TexTab, MusicTab):
         self.gb = dict(mods=None, error=None, sel=0, info={}, pics={}, busy=None, wanted=set())
         self.problems, self.lib = [], None
         self.inbox, self.link_next, self.link_go = None, 0, None
+        self.up = dict(state=None, info=None, error=None, part=0)     # new versions (updater.py)
+        self.restart = None                # the new program, started when this one has closed
         self.deaf = 0                      # keys typed in the browser when a link comes in are not for this window
         self.pad_last, self.pad_next = 0, 0
         self.skin = None
         self.files = None
+        self.quiet = bool(os.environ.get('DOA4MM_QUIET'))
         self.preview = Preview(self.find_exe())
         self.tx_init()
         threading.Thread(target=self.worker, daemon=True).start()
@@ -143,6 +148,8 @@ class App(TexTab, MusicTab):
             self.welcome()
         self.save_conf()
         self.tick()
+        if self.conf.get('update_check', True) and not self.quiet:
+            self.up_check(False)
         return True
 
     def welcome(self):
@@ -207,6 +214,8 @@ class App(TexTab, MusicTab):
             while not self.results.empty():
                 done, (value, error) = self.results.get()
                 done(value, error)
+                if self.closed:     # an update was installed
+                    return
                 self.dirty = True
             if self.toast and time.time() > self.toast[2]:
                 self.toast, self.dirty = None, True
@@ -495,6 +504,12 @@ class App(TexTab, MusicTab):
 
     def keys_help(self):
         """(key, what it does, command) of the footer; each can be clicked"""
+        if self.modal and self.modal['kind'] == 'news':
+            u = self.up
+            if u['state'] == 'get':
+                return [('Esc', 'Cancel', 'B')]
+            return ([('Enter', 'Update now' if os.environ.get('DOA4MM_EXE') else 'Open download page', 'A'), ('F', 'Skip this version', 'X')] if u['info'] and u['info']['new'] else
+                    [('Enter', 'Try again', 'A')] if u['error'] else []) + [('Up / Down', 'Scroll', 'Down'), ('Esc', 'Close', 'B')]
         if self.modal and self.modal['kind'] == 'heads':
             return [('Enter', 'Add / remove', 'A'), ('F', 'Done', 'X'), ('Esc', 'Cancel', 'B')]
         if self.modal:
@@ -1608,6 +1623,7 @@ class App(TexTab, MusicTab):
                 s.text(im, 680, y + 10, t, 16, DIM, 'r')
             y += 36
         self.btn(im, (52, BOTTOM - 72, 342, BOTTOM - 44), 'EXPORT MODELS FROM .AFS...', self.export_afs, "Copy models out of the game's .afs files (chrone.afs, stg.afs ...), so you can open them in Blender")
+        self.btn(im, (352, BOTTOM - 72, 682, BOTTOM - 44), 'UPDATES...', self.up_open, 'See what changed in each version, and get the newest one')
         self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'UNDO', self.undo, 'Undo the last change to your mod list', enabled=bool(self.lib.undo))
         self.btn(im, (202, BOTTOM - 36, 342, BOTTOM - 8), 'OPEN FOLDER', self.open_folder, 'Open the mods folder in Windows')
         self.btn(im, (352, BOTTOM - 36, 522, BOTTOM - 8), 'NEW DOA4LR.INI...', self.new_ini, 'Start over: make a new mod list from the files in your mods folder')
@@ -1717,7 +1733,144 @@ class App(TexTab, MusicTab):
         self.modal = dict(kind='text', title=title, lines=[line], text=text, ok=ok, fresh=True, items=[], sel=0)
         self.dirty = True
 
+    # -- new versions of this program
+    def up_check(self, show):
+        """asks GitHub, on its own thread; show: the window is open and waits for it"""
+        if self.up['state']:
+            return
+        self.up.update(state='check', error=None)
+        self.dirty = True
+
+        def job():
+            if os.environ.get('DOA4MM_EXE'):
+                updater.clean(os.environ['DOA4MM_EXE'])
+            try:
+                r = (updater.check(), None)
+            except Exception as e:
+                r = (None, e)
+            self.results.put((done, r))
+
+        def done(info, e):
+            self.up.update(state=None, info=info or self.up['info'], error=str(e) or type(e).__name__ if e else None)
+            if show or not info:
+                return
+            if self.conf.get('update_skip') != info['version'] if info['new'] else self.conf.get('update_seen') != updater.VERSION:
+                self.up_show()
+        threading.Thread(target=job, daemon=True).start()
+
+    def up_show(self):
+        if self.closed or self.up['state'] == 'get':
+            return
+        if self.modal:      # when nothing else is open
+            return self.root.after(500, self.up_show)
+        self.modal = dict(kind='news', title='UPDATES', lines=[], items=[], sel=0)
+        self.scroll['modal'], self.dirty = 0, True
+
+    def up_open(self):
+        self.up_show()
+        if not self.up['info'] or self.up['error']:
+            self.up_check(True)
+
+    def up_close(self, skip=False):
+        if self.up['state'] == 'get':       # the download stops first, the window stays
+            self.up['stop'] = True
+            return
+        if skip:
+            self.conf['update_skip'] = self.up['info']['version']
+        if self.up['info']:
+            self.conf['update_seen'] = updater.VERSION
+        self.save_conf()
+        self.modal, self.dirty = None, True
+        self.scroll['modal'] = 0
+
+    def up_get(self):
+        exe, info = os.environ.get('DOA4MM_EXE'), self.up['info']
+        if not exe:     # started from the source code
+            return webbrowser.open(updater.PAGE)
+        if any(self.unsaved(k) for k in set(self.look_edit) | set(self.mat_edit)):
+            return self.say('Save your changes to the costumes first, then update', RED, 8)
+        if self.gb['busy']:
+            return self.say('A mod is being installed. Try again when it is done', RED, 8)
+        self.up.update(state='get', part=0, stop=False, error=None)
+        self.dirty = True
+
+        def progress(done, total):
+            self.up['part'], self.dirty = done / max(1, total), True
+
+        def job():
+            try:
+                z = updater.download(info['file'], self.cache / 'downloads', progress, lambda: self.closed or self.up['stop'])
+                try:
+                    self.up['part'], self.dirty = 1, True
+                    updater.put(z, exe)
+                finally:
+                    z.unlink(missing_ok=True)
+                r = (exe, None)
+            except Exception as e:
+                r = (None, e)
+            self.results.put((done, r))
+
+        def done(exe, e):
+            self.up['state'] = None
+            if e:
+                if not self.up['stop']:
+                    self.up['error'] = str(e) or type(e).__name__
+                return
+            self.restart = exe
+            self.close()
+        threading.Thread(target=job, daemon=True).start()
+
+    def draw_news(self, im):
+        s, u, info = self.skin, self.up, self.up['info']
+        x0, y0, x1, y1 = 180, 70, 1100, 640
+        s.dark(im, (x0, y0, x1, y1), .95, (8, 16, 22), (130, 150, 158))
+        im.paste((32, 48, 72), (x0 + 1, y0 + 1, x1 - 1, y0 + 42))
+        s.put(im, s.chrome('UPDATES', 'small', 28), x0 + 14, y0 + 8)
+        new = info and info['new']
+        if info and not u['error']:
+            s.text(im, x1 - 20, y0 + 12, 'Version %s is out. You have %s' % (info['version'], updater.VERSION) if new else 'You have the newest version (%s)' % updater.VERSION, 19, YELLOW if new else GREEN, 'r')
+        if u['state'] == 'get':
+            s.text(im, 640, 280, 'Installing...' if u['part'] >= 1 else 'Downloading version %s...' % info['version'], 24, WHITE, 'c')
+            im.paste((30, 40, 44), (340, 330, 940, 346))
+            im.paste((60, 150, 70), (340, 330, 340 + max(1, int(600 * min(1, u['part']))), 346))
+            s.text(im, 640, 366, 'The program restarts by itself when it is done', 18, DIM, 'c')
+            self.btn(im, (x1 - 150, y1 - 42, x1 - 14, y1 - 12), 'CANCEL', self.up_close)
+            return
+        if u['error']:
+            s.text(im, 640, 280, 'The update did not work' if info else 'Could not look for updates', 24, RED, 'c')
+            e = u['error'][:1].upper() + u['error'][1:]
+            for i, t in enumerate(s.wrap(e, 19, x1 - x0 - 120, 4)):
+                s.text(im, 640, 320 + 26 * i, t, 19, WHITE, 'c')
+        elif not info:
+            s.text(im, 640, 290, 'Looking for updates...', 24, WHITE, 'c')
+        else:
+            rows = [(k if not i else 3 if k == 2 else k, t) for k, x in updater.lines(info['text'])
+                    for i, t in enumerate(s.wrap(x, 23 if k == 1 else 19, x1 - x0 - 90))]
+
+            def draw(i, b):
+                k, t = rows[i]
+                if k == 2:
+                    im.paste(YELLOW, (x0 + 30, b[1] + 10, x0 + 36, b[1] + 16))
+                s.text(im, x0 + (46 if k > 1 else 26), b[1] + (2 if k == 1 else 4), t, 23 if k == 1 else 19, YELLOW if k == 1 else WHITE)
+            self.rows_view(im, 'modal', (x0 + 10, y0 + 56, x1 - 10, y1 - 58), len(rows), 27, None, draw)
+        on = self.conf.get('update_check', True)
+        self.btn(im, (x0 + 14, y1 - 42, x0 + 264, y1 - 12), 'CHECK AT START: %s' % ('ON' if on else 'OFF'), self.up_auto, 'Look for a new version every time this program starts', on)
+        self.btn(im, (x1 - 150, y1 - 42, x1 - 14, y1 - 12), 'CLOSE', self.up_close)
+        if new:
+            exe = os.environ.get('DOA4MM_EXE')
+            self.btn(im, (x1 - 330, y1 - 42, x1 - 160, y1 - 12), 'SKIP THIS VERSION', lambda: self.up_close(True), 'You are not asked about this version again')
+            self.btn(im, (x1 - 510, y1 - 42, x1 - 340, y1 - 12), 'UPDATE NOW' if exe else 'OPEN PAGE', self.up_get,
+                     'Downloads the new version, installs it and restarts this program' if exe else 'Opens the download page', True)
+        elif u['error']:
+            self.btn(im, (x1 - 330, y1 - 42, x1 - 160, y1 - 12), 'TRY AGAIN', lambda: self.up_check(True), on=True)
+
+    def up_auto(self):
+        self.conf['update_check'], self.dirty = not self.conf.get('update_check', True), True
+        self.save_conf()
+
     def draw_modal(self, im):
+        if self.modal['kind'] == 'news':
+            return self.draw_news(im)
         s, m = self.skin, self.modal
         w = 720 if m['kind'] != 'heads' else 700
         lines = [x for t in m['lines'] for x in s.wrap(t, 18, w - 60, 4)]
@@ -1788,6 +1941,16 @@ class App(TexTab, MusicTab):
                 m['text'] = ('' if m['fresh'] else m['text']) + ch
             if k not in ('Shift_L', 'Shift_R', 'Control_L', 'Control_R'):
                 m['fresh'] = False
+        elif m['kind'] == 'news':
+            new = self.up['info'] and self.up['info']['new']
+            if k in ('Up', 'Down', 'Prior', 'Next'):
+                self.scroll['modal'] = max(0, self.scroll.get('modal', 0) + {'Up': -1, 'Down': 1, 'Prior': -12, 'Next': 12}[k])
+            elif k in ('Escape', 'B'):
+                self.up_close()
+            elif k in ('Return', 'A') and self.up['state'] is None and (new or self.up['error']):
+                self.up_get() if new else self.up_check(True)
+            elif k in ('f', 'F', 'X') and self.up['state'] is None and new:
+                self.up_close(True)
         elif k in ('Up', 'Down', 'Prior', 'Next'):
             m['sel'] = (m['sel'] + {'Up': -1, 'Down': 1, 'Prior': -10, 'Next': 10}[k]) % len(m['items']) if k in ('Up', 'Down') else \
                 max(0, min(len(m['items']) - 1, m['sel'] + (10 if k == 'Next' else -10)))
@@ -2138,6 +2301,8 @@ def main(argv=None):
         pass
     if app.start():
         root.mainloop()
+    if app.restart:
+        subprocess.Popen([app.restart], cwd=str(Path(app.restart).parent))
     return app
 
 
