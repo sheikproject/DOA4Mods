@@ -66,24 +66,35 @@ def pack(data):
     return out.raw[:n.value]
 
 
-def fnv(b):
-    import numpy as np   # the launcher's loop, h = (h ^ b) * p, done in C there; here by plain ints
-    h = 14695981039346656037
-    for x in np.frombuffer(b, np.uint8).tolist():
-        h = ((h ^ x) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    return h
-
-
-def launcher():
+def compile_c(cmd, name):
     vs = subprocess.run([r'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe', '-latest', '-property',
                          'installationPath'], capture_output=True, text=True).stdout.strip()
-    src = TOOLS / 'exe' / 'launcher.c'
-    bat = OUT / 'cc.bat'
-    bat.write_text('@call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul\n@cl /nologo /W3 /O2 /MT "%s" /Fo:launcher.obj /Fe:launcher.exe '
-                   'user32.lib gdi32.lib cabinet.lib /link /SUBSYSTEM:WINDOWS\n' % (vs, src), 'mbcs')
+    bat = OUT / (name + '.bat')
+    bat.write_text('@call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul\n%s' % (vs, cmd), 'mbcs')
     r = subprocess.run(['cmd', '/c', str(bat)], cwd=OUT, capture_output=True, text=True, errors='replace')
     if r.returncode:
         raise SystemExit(r.stdout + r.stderr)
+
+
+def fnv(b):
+    """the launcher's checksum. In C: Python needs over a minute for it"""
+    (OUT / 'sum.c').write_text('__declspec(dllexport) unsigned __int64 fnv(const unsigned char *b, unsigned __int64 n)\n'
+                               '{\n    unsigned __int64 h = 14695981039346656037ull, i;\n'
+                               '    for (i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;\n    return h;\n}\n')
+    compile_c('@cl /nologo /O2 /LD sum.c /Fe:sum.dll\n', 'sum')
+    f = ctypes.CDLL(str(OUT / 'sum.dll')).fnv
+    f.argtypes, f.restype = [ctypes.c_char_p, ctypes.c_uint64], ctypes.c_uint64
+    return f(b, len(b))
+
+
+def launcher():
+    src, icon = TOOLS / 'exe' / 'launcher.c', TOOLS / 'exe' / 'icon.ico'
+    rc = res = ''
+    if icon.is_file():      # the picture of the .exe (it is not in the source code: without it, no picture)
+        (OUT / 'icon.rc').write_text('1 ICON "%s"\n' % icon.as_posix(), 'mbcs')
+        rc, res = '@rc /nologo /fo icon.res icon.rc || exit /b 1\n', 'icon.res'
+    compile_c(rc + '@cl /nologo /W3 /O2 /MT "%s" /Fo:launcher.obj /Fe:launcher.exe %s '
+              'user32.lib gdi32.lib cabinet.lib /link /SUBSYSTEM:WINDOWS\n' % (src, res), 'cc')
     return (OUT / 'launcher.exe').read_bytes()
 
 
