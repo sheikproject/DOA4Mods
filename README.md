@@ -177,6 +177,7 @@ New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Ble
 
 | Where | Buttons | What it does |
 |---|---|---|
+| Main menu | Y | What's new and updates (Rev 1 only) |
 | Character select | LB | Alpha Editor |
 | Character select | RB | Material Editor |
 | During a match | Click both sticks | Open or close Photo Mode |
