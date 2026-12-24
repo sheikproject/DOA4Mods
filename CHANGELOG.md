@@ -5,6 +5,7 @@
 - Locked fighters no longer look like Random when Alpha-152 is on.
 - The Mods menu and the mod manager always show the newest mods. GameBanana sometimes sends an old list.
 - Mod manager: supports GameBanana's 1-click install links. Turn it on in Options.
+- Mod manager: it has its own icon now.
 
 ## 1.8.4
 - Remove now deletes all the files of a mod and its lines in `doa4lr.ini`. Files used by another costume are kept.
