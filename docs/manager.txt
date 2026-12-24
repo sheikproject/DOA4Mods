@@ -13,6 +13,9 @@ GameBanana: open the GameBanana tab, choose a mod and press Install. To also use
 the 1-click buttons on the website, open Options and set 1-click install to On.
 The buttons only show up after GameBanana turns them on for this game.
 
+Updates: the manager tells you when there is a new version and can install it.
+You can turn this off in Options > Updates.
+
 Music: xma2encode.exe is included. It makes small XMA music files. Keep it next
 to DOA4ModManager.exe, so the manager can find it. For .mp3, .ogg and .flac
 songs, put vgmstream in a folder called vgmstream next to DOA4ModManager.exe.
