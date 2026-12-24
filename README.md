@@ -153,6 +153,12 @@ Each plugin zip has a file called `doa4lr_example.ini`. To try it, copy it to `D
 
 [The full guide](docs/doa4lr.md) has the character numbers, stages, looks and all settings. The same example is [here](example/doa4lr.ini).
 
+## Making your own mods
+
+To make or edit costumes and stages in Blender, use the [DOA4 Blender plugin](https://github.com/sheikproject/Various-Blender-Plugins/tree/main/DOA4/io_scene_doa4). It opens the game's model files and saves them back, ready for the `DOA4Mods` folder.
+
+New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Blender-Plugins/wiki/DOA4-Blender-Add%E2%80%90on-Home) explains how to install and use it.
+
 ## Controls
 
 | Where | Buttons | What it does |
