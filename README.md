@@ -11,10 +11,11 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 - One costume can have several heads or hairstyles to choose from.
 - Costumes that are on the disc but cannot normally be picked, such as Helena's opera dress.
 - Alpha-152 can be selected.
+- The costume list can be sorted by game.
 - Any fighter can use Alpha-152's transparent look, in the colors you want.
 
 **Stages**
-- New stages can be added to the stage list.
+- New stages can be added to the stage list, with their own name and picture.
 - Hidden stages, such as the lower floors and the ones only seen in Story mode.
 - All stages can be used in tag and team battles.
 - Broken pieces of the stage can stay on the floor.
@@ -32,6 +33,9 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 
 **Mod manager for PC**
 - Add, preview, edit and remove mods in Windows, without editing files by hand. See [the mod manager guide](docs/manager.md).
+- Import costumes and story characters from your own copy of DOA2 Ultimate, DOA3 or DOA2 Hard*Core.
+
+The [wiki](https://github.com/sheikproject/DOA4Mods/wiki) explains everything step by step, with pictures.
 
 ## Which version of the game do I need?
 
@@ -225,5 +229,7 @@ See [docs/building.md](docs/building.md).
 This is a fan project. It is not connected to Koei Tecmo, Team Ninja or Microsoft. The game is not included, and you need your own copy.
 
 Made with help from Claude, I tested everything on a real Xbox 360 console, so let me know if it works correctly in Xenia.
+
+The import of DOA2 Ultimate and DOA3 models uses code from [doa4-online](https://github.com/dwreckgg/doa4-online) by dwreckgg, with permission. Thank you!
 
 The small menu font is DejaVu Sans Bold ([license](https://dejavu-fonts.github.io/License.html)).
