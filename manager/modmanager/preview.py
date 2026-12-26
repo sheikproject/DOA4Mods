@@ -85,6 +85,13 @@ class Preview:
             self.asked = time.time()
             self.send('load ' + '|'.join(str(x or '') for x in (tpr, cat, tpr2, cat2)))
 
+    def stage(self, tpr, dat='', number=-1):
+        """a whole stage; number: what the game's own stage of this number draws, -1: everything in the file"""
+        if self.start():
+            self.loads += 1
+            self.asked = time.time()
+            self.send('stage %d|%s|%s' % (number, self.near(tpr), self.near(dat) or ''))
+
     def tex_ready(self):
         """the last texture was taken: the next one can go"""
         return bool(self.proc and self.mem and struct.unpack_from('<i', self.mem, 24)[0] >= self.texs)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import gamedata as G
 from ini import Ini
-from mods import DEFAULT_INI, SPECIAL, default_hair
+from mods import DEFAULT_INI, SPECIAL, dat_of, default_hair, is_dat, lonely, stage_name, stage_settings
 
 
 def generate(lib, scan=True, keep=False):
@@ -48,6 +48,8 @@ def generate(lib, scan=True, keep=False):
         elif scan:
             copy(s)
             used |= {f.lower() for f in own}
+    alone = lonely(names.values())
+    bins = [n for k, n in names.items() if k.endswith('_dat.bin') and is_dat((lib.folder / n).read_bytes())] if scan else []
     for low, name in sorted(names.items()) if scan else ():
         stem, ext = Path(name).stem, Path(low).suffix
         if ext != '.tpr' or low in used:
@@ -61,6 +63,19 @@ def generate(lib, scan=True, keep=False):
                 notes.append('%s: a new stage can need count = and collision = lines from its page' % stem)
             else:
                 notes.append('%s: left out, no s%s_dat.bin with it' % (name, code))
+            continue
+        dat = dat_of(name, bins, False) if name in alone and stage_name(name) else None
+        if dat:                     # a stage with a name of its own (stage = NEW), with Blender's settings when they are there
+            q = names.get(stem.lower() + '.doa4lr.ini')
+            told = stage_settings({q: (lib.folder / q).read_bytes()}) if q else []
+            keys = [(k, v) for k, v in told[0][1] if k not in ('stage', 'tpr', 'dat', 'card')] if told else []
+            keys = [('stage', 'NEW'), ('tpr', name), ('dat', dat)] + keys
+            if (stem + '.dsc').lower() in names:
+                keys.append(('card', names[(stem + '.dsc').lower()]))
+            if not told:
+                keys.append(('name', stage_name(name)[1].replace('_', ' ')))
+                notes.append('%s: a new stage without its settings has a flat floor and no walls. Import it again to get them' % stem)
+            added.append(new.add(stem, keys))
             continue
         cat = names.get(stem.lower() + '.cat')
         who = re.search(r'(?:^|_)(%s)(\d\d|[a-z]{2})(?:_|$)' % '|'.join(G.PREFIX), stem.lower())

@@ -1,5 +1,6 @@
 """The DOA4Mods folder: doa4lr.ini, the model files it names, checks with the plugin's own rules,
 and installing downloaded mods."""
+import io
 import json
 import re
 import shutil
@@ -12,18 +13,25 @@ import zipfile
 from pathlib import Path
 
 import gamedata as G
+import numpy as np
 import sevenzip
 import shine
+import stagecard
+from PIL import Image, ImageOps
+
 from ini import Ini, parse_floats
 
 INI = 'doa4lr.ini'
 RECORD = 'doa4_mod_manager.json'   # in the mods folder: what was installed from where
 COSTUME_KEYS = set('char tpr cat model extra extra_tpr extra_cat hair alpha_look alpha_tint alpha_aura alpha_refract material'.split())
-STAGE_KEYS = set('stage picture tag variant story hel_event dat collision collision2 count grid fence water debris move'.split())
+STAGE_KEYS = set('stage picture tag variant story hel_event dat collision collision2 count grid fence water debris move '
+                 'name image card light lamp fog wind below fall break pieces snow steps ice ground select'.split())
 ALPHA_KEYS = ('alpha_tint', 'alpha_aura', 'alpha_refract', 'alpha_look')
 SPECIAL = ('options', 'bgm', 'song_names')
 HAIR_MAX, HAIR_TEXT = 16, 255   # heads of one costume, characters of its hair = line (doa4mods.c)
 FATX_NAME = 42   # the longest file name the console's disk takes
+
+NEW_MAX = 9      # stage numbers the game leaves free (newstage.c: NS_IDS)
 
 DEFAULT_INI = '''; doa4mods manifest
 [options]
@@ -33,6 +41,13 @@ keep_debris     = 0
 alpha_select    = 1
 trace           = 0
 '''
+
+
+def card_picture(src):
+    """any picture as 160 x 96: the middle of it, nothing is stretched"""
+    im = src if isinstance(src, Image.Image) else Image.open(io.BytesIO(src) if isinstance(src, bytes) else src)
+    im = ImageOps.exif_transpose(im).convert('RGB')
+    return np.asarray(ImageOps.fit(im, (stagecard.PIC_W, stagecard.PIC_H), Image.LANCZOS))
 
 
 def meshes(tpr, table=None):
@@ -230,9 +245,13 @@ class Library:
         for s in self.costumes():
             for a, b in self.hair_items(s):
                 users.setdefault((b if '.' in b else b + '.cat').lower(), set()).add(s.get('char'))
+        for r in self.record().values():        # a head that came with a costume stays its fighter's, whatever it is called
+            of = {x.get('char') for x in map(self.ini.find, r.get('sections', [])) if x and x.get('char')}
+            for f in r.get('files', []) if len(of) == 1 else ():
+                users.setdefault(f.lower(), set()).update(of)
         for cat in sorted(self.folder.glob('*.cat')):
-            who = head_char(cat.stem)
-            if (who == char or (who is None and users.get(cat.name.lower(), {str(char)}) >= {str(char)})) and \
+            who, of = head_char(cat.stem), users.get(cat.name.lower())
+            if (str(char) in of or who == char if of else who in (char, None)) and \
                     self.mod_file(cat.stem + '.tpr') and is_head(cat):
                 h = '%s.tpr/%s' % (cat.stem, cat.name)
                 out.setdefault(self.head_key(h), h)
@@ -267,8 +286,16 @@ class Library:
         return self.part(spec, ext)
 
     def files(self, s, hair=0):
-        """{'tpr','cat','tpr2','cat2': (path or None, 'mod' | 'game' | 'missing')} of a costume"""
+        """{'tpr','cat','tpr2','cat2': (path or None, 'mod' | 'game' | 'missing')} of a costume; 'tpr','dat' of a stage"""
         out = {}
+        if self.is_stage(s):
+            for k in ('tpr', 'dat'):
+                if s.get('tpr') or s.get('dat'):
+                    p = self.mod_file(s.get(k)) if s.get(k) else None
+                    out[k] = p, 'mod' if p else 'missing'
+                else:
+                    out[k] = self.game_stage(s.get('stage').upper(), k == 'dat'), 'game'
+            return out
         for ext in ('tpr', 'cat'):
             if s.get('model'):
                 out[ext] = self.part(s.get('model'), '.' + ext)
@@ -282,6 +309,27 @@ class Library:
             out['tpr2'], out['cat2'] = self._side(a, '.tpr'), self._side(b, '.cat')
         return out
 
+    def game_stage(self, code, dat=False):
+        try:
+            p = self.game.stage(code, dat) if self.game and code in G.STAGE_NUMBER else None
+        except (OSError, ValueError):
+            p = None
+        return p if p and p.stat().st_size > 2048 else None
+
+    def stage_number(self, s, path):
+        """for the preview: the game's number of this stage when the model has the same objects, else -1"""
+        code = s.get('stage', '').upper()
+        if s.get('count') or code not in G.STAGE_NUMBER:
+            return -1
+        if s.get('tpr'):
+            old = self.game_stage(code)
+            try:
+                if not old or object_count(old.read_bytes()) != object_count(Path(path).read_bytes()):
+                    return -1
+            except (OSError, ValueError, struct.error):
+                return -1
+        return G.STAGE_NUMBER[code]
+
     # -- what is what
     @staticmethod
     def is_stage(s):
@@ -292,6 +340,12 @@ class Library:
 
     def stages(self):
         return [s for s in self.ini.sections() if self.is_stage(s)]
+
+    @staticmethod
+    def game_of(s):
+        """'2', '3' or 'hc': imported from DOA2 Ultimate, DOA3 or DOA2 Hard*Core (their files are called so), '': a mod"""
+        m = re.match(r'doa(2|3|hc)_[a-z]{3}a?\d', Path((s.get('tpr') or '').lower()).name)
+        return m[1] if m else ''
 
     @staticmethod
     def is_new(s):
@@ -367,7 +421,47 @@ class Library:
         """new contents for a costume's models: data {0: body .tpr, 1: extra part's .tpr}. want: as a new costume of
         this name (a costume of the game always needs one); else into its own files, and what the game's
         disc has goes to new files in the mods folder. Returns (section name, what to tell)"""
+        if self.is_stage(s):
+            return self.save_stage(s, data[0], want)
         return self.save_models(s, {k: (v, None) for k, v in data.items()}, hair, want)
+
+    def save_stage(self, s, tpr, want=None):
+        """a changed model for a stage. Into its own file, whose first version stays in _original; a stage of the game
+        (or want: a new name) gets files of its own, the disc is never changed"""
+        if len(tpr) > G.STAGE_MAX:
+            raise ValueError("the stage would be %.1f MB, and the game's biggest one is %.1f MB. Use smaller textures" % (len(tpr) / 1048576, G.STAGE_MAX / 1048576))
+        f = self.files(s)
+        if want is None and not any(x.name == s.name and x.get('stage') == s.get('stage') and x.first == s.first for x in self.stages()):
+            want = self.ini.free_name(s.name.lower() + '_new')      # a stage of the game has no entry yet
+        if want is None and f['tpr'][1] == 'mod':
+            p = f['tpr'][0]
+            self.over(p, tpr)
+            users = [x.name for x in self.stages() if x.name != s.name and (x.get('tpr') or '').lower() == p.name.lower()]
+            return s.name, 'Saved: ' + p.name + (' (also changes %s, which uses the same file)' % ', '.join(users[:4]) if users else '')
+        if not f['dat'][0]:
+            raise ValueError('its s.._dat.bin file was not found')
+        code, before = s.get('stage').upper(), {p.name for p in self.folder.iterdir()}
+        stem = slug(want or s.name, 20)
+        made = {'tpr': self.put_file('stage_%s.tpr' % stem, tpr)}
+        try:
+            made['dat'] = s.get('dat') if f['dat'][1] == 'mod' else self.put_file('s%s_dat.bin' % stem, f['dat'][0].read_bytes())
+
+            def go(ini):
+                if want is None:
+                    for k, v in made.items():
+                        ini.set(s.name, k, v)
+                    return s.name
+                keys = [('stage', code)] + list(made.items()) + [(k, v) for k, v, _ in s.keys if k not in ('stage', 'tpr', 'dat')]
+                if not s.get('picture') and code not in G.SELECTABLE and code in G.STAGE_PICTURE:
+                    keys.append(('picture', G.STAGE_PICTURE[code]))
+                return ini.add(want, keys)
+            name = self.edit(go)
+        except Exception:
+            for n in made.values():
+                if n and n not in before:
+                    (self.folder / n).unlink(missing_ok=True)
+            raise
+        return name, 'New stage added: %s' % name if want is not None else 'Saved: ' + ', '.join(made.values())
 
     def users_of(self, path, skip):
         return [x.name for x in self.costumes() if x.name != skip and any(
@@ -577,14 +671,50 @@ class Library:
                 ini.set(name, k, v)
         self.edit(go)
 
-    def used_files(self, skip=None):
+    def body_alone(self, s):
+        """whether the costume needs a separate head: its body has none"""
+        cat = self.files(s)['cat'][0]
+        return bool(cat) and not own_head(cat)
+
+    def change_fighter(self, sections, char, keep=False):
+        """gives costumes to another fighter; a game costume (off the disc) becomes a new entry. keep: with the heads they
+        have now, or else with the new fighter's. -> (the names of the moved ones, the names of those that cannot be moved)"""
+        todo, bad = [], []
+        for s in sections:
+            hair = ', '.join(a if a == b else '%s/%s' % (a, b) for a, b in self.hair_items(s))
+            if char not in G.HAIR:
+                if self.body_alone(s):
+                    bad.append(s.name)
+                    continue
+                hair = ''
+            elif not keep and hair:
+                hair = G.hair_of('', char) if self.body_alone(s) else ''
+            todo.append((s, hair))
+
+        def go(ini):
+            out = []
+            for s, hair in todo:
+                if ini.find(s.name) and s.last > s.first:
+                    ini.set(s.name, 'char', str(char))
+                    for k in ('extra', 'hair', 'extra_tpr', 'extra_cat'):
+                        ini.set_lines(s.name, k, [])
+                    for k, v in self.hair_keys(hair):
+                        ini.set(s.name, k, v)
+                    ini.move(s.name)
+                    out.append(s.name)
+                else:
+                    out.append(ini.add('%s_%s' % (G.CHARS[char][1], s.get('model')), [('char', str(char)), ('model', s.get('model'))] + self.hair_keys(hair)))
+            return out
+        return self.edit(go) if todo else [], bad
+
+    def used_files(self, skip=()):
         """mods-folder files any section (off ones too) names, lower case"""
         out = set()
         for s in self.ini.sections():
-            if s.name == skip:
+            if s.name in skip:
                 continue
             for k, v, _ in s.keys:
-                if k in ('tpr', 'cat', 'dat', 'extra_tpr', 'extra_cat'):
+                if k in ('tpr', 'cat', 'dat', 'extra_tpr', 'extra_cat', 'card', 'image'):
                     out.add(v.lower())
                 elif k == 'water' and len(v.split()) > 1:
                     out.add(v.split()[1].lower())
@@ -594,10 +724,14 @@ class Library:
                         out |= {x} if '.' in x else {x + '.tpr', x + '.cat'}
         return out
 
-    def own_files(self, s):
-        """the files only this section uses"""
+    def own_files(self, *sections):
+        """the files only these sections use"""
+        rest = self.used_files([s.name for s in sections])
+        return sorted({n for s in sections for n in self.files_of(s) if n.lower() not in rest and self.mod_file(n)})
+
+    def files_of(self, s):
         mine = set()
-        for k in ('tpr', 'cat', 'dat', 'extra_tpr', 'extra_cat'):
+        for k in ('tpr', 'cat', 'dat', 'extra_tpr', 'extra_cat', 'card', 'image'):
             if s.get(k):
                 mine.add(s.get(k))
         if s.get('model'):
@@ -606,12 +740,12 @@ class Library:
             mine |= {a if '.' in a else a + '.tpr', b if '.' in b else b + '.cat'}
         if s.get('water') and len(s.get('water').split()) > 1:
             mine.add(s.get('water').split()[1])
-        rest = self.used_files(s.name)
-        return sorted(n for n in mine if n.lower() not in rest and self.mod_file(n))
+        return mine
 
-    def remove(self, name, files=()):
-        """takes the section out; its files leave the mods folder, for the Recycle Bin"""
-        self.edit(lambda ini: ini.remove(name))
+    def remove(self, names, files=()):
+        """takes the sections out; their files leave the mods folder, for the Recycle Bin"""
+        names = [names] if isinstance(names, str) else names
+        self.edit(lambda ini: [ini.remove(n) for n in names] and None)
         self.discard(files)
 
     def discard(self, files):
@@ -693,12 +827,86 @@ class Library:
             yield 'stop', 'the game has no stage %s' % code
         elif code in G.FREE_STAGES and not own:
             yield 'stop', '%s is not on the game disc, so it needs its own tpr and dat files' % code
+        if s.get('card') and code != 'NEW' and not self.card(s):
+            yield 'warn', 'the file %s with its name and picture is missing or damaged' % s.get('card')
         if own:
             for k in ('tpr', 'dat'):
                 if not s.get(k):
                     yield 'stop', 'it needs both a tpr and a dat file'
                 elif not self.mod_file(s.get(k)):
                     yield 'stop', 'the file %s is not in the mods folder' % s.get(k)
+        if code == 'NEW':
+            if not own:
+                yield 'stop', 'a new stage needs its own tpr and dat files'
+            if len([x for x in self.stages() if self.is_own_stage(x) and not x.off]) > NEW_MAX:
+                yield 'stop', 'the game has room for %d new stages (a stage below counts too). Turn one off' % NEW_MAX
+            if s.get('select') != '0' and not self.card(s):
+                yield 'warn', 'it has no name and picture for the game yet. Press Name or Picture'
+            low = s.get('below')
+            if low:
+                other = next((x for x in self.stages() if x.name.lower() == low.lower()), None)
+                if not other or other.off or not self.is_own_stage(other):
+                    yield 'warn', 'the stage below it (%s) is missing or turned off, so nobody can fall down' % low
+
+    # -- new stages (doa4mods 1.11): a stage number of their own, with a name and a picture
+    @staticmethod
+    def is_own_stage(s):
+        return s.get('stage', '').upper() == 'NEW'
+
+    def card(self, s):
+        """(picture, name) as the game shows them, or None"""
+        p = self.mod_file(s.get('card')) if s.get('card') else None
+        try:
+            return stagecard.show(p.read_bytes()) if p else None
+        except (OSError, ValueError):
+            return None
+
+    def set_card(self, s, name=None, picture=None):
+        """a new name and / or picture (file name or image) for any stage"""
+        text = ' '.join((name if name is not None else s.get('name') or s.name.replace('_', ' ')).split())
+        text = text.replace(';', ',').encode('latin-1', 'ignore').decode('latin-1').strip()
+        if not text:
+            raise ValueError('type a name')
+        if picture is not None:
+            rgb = card_picture(picture)
+        else:
+            old = self.card(s)
+            rgb = old[0][..., :3] if old else None
+            if rgb is None and s.get('image') and self.mod_file(s.get('image')):
+                rgb = card_picture(self.mod_file(s.get('image')))
+        data = stagecard.make(rgb, text)
+        old = s.get('card')
+        new = self.put_file((s.name + '.dsc')[-FATX_NAME:], data)
+
+        def go(ini):
+            ini.set(s.name, 'name', text)
+            ini.set(s.name, 'card', new)
+        self.edit(go)
+        if old and old != new and old.lower() not in self.used_files() and self.mod_file(old):
+            self.mod_file(old).unlink()
+        return text
+
+    def drop_card(self, s):
+        """back to the name and picture of the game"""
+        old = s.get('card')
+
+        def go(ini):
+            for k in ('name', 'card', 'image'):
+                if s.get(k) is not None:
+                    ini.set_lines(s.name, k, [])
+        self.edit(go)
+        if old and old.lower() not in self.used_files() and self.mod_file(old):
+            self.mod_file(old).unlink()
+
+    def rename(self, name, want):
+        """a section's new name; a stage that has it below keeps it"""
+        def go(ini):
+            new = ini.rename(name, want)
+            for x in ini.sections():
+                if (x.get('below') or '').lower() == name.lower():
+                    ini.set(x.name, 'below', new)
+            return new
+        return self.edit(go)
 
     def check_costume(self, s):
         try:
@@ -761,11 +969,38 @@ class Library:
         return name
 
 
+def set_shine(tpr, mats):
+    """a stage's shine is in its model: {(0, object, mesh): (r, g, b, power)} into the .tpr"""
+    b = bytearray(tpr)
+
+    def be(o):
+        return struct.unpack_from('>I', b, o)[0]
+
+    def kids(c):
+        t = c + be(c + 0x20)
+        return [c + be(t + 4 * k) for k in range(be(c + 0x14))]
+    for i in range(be(0xC)):
+        o = 0xC + be(0x14 + 16 * i)
+        if b[0x10 + 16 * i:0x14 + 16 * i] == b'USER' and b[o:o + 7] == b'MdlGeo\0' and b[o + 8] == 0xFF:
+            objs = kids(o)
+    meshes_ = {}
+    for (_, o, m), v in mats.items():
+        if o not in meshes_:
+            meshes_[o] = kids(objs[o])
+        at = meshes_[o][m] + 0x80
+        struct.pack_into('>3f', b, at + 32, *v[:3])
+        struct.pack_into('>f', b, at + 48, v[3])
+    return bytes(b)
+
+
 # ---------------------------------------------------------------- archives
+
+FILES = ('.tpr', '.cat', '.bin', '.ini', '.png', '.jpg', '.jpeg', '.bmp', '.dsc')   # the last ones: a new stage's
+
 
 def read_archive(path):
     """{path in the archive: bytes}, only file kinds the mods folder can use"""
-    want = ('.tpr', '.cat', '.bin')
+    want = FILES
     with open(path, 'rb') as fh:
         head = fh.read(8)
     if head[:2] == b'PK':
@@ -828,6 +1063,31 @@ def head_char(stem):
     return G.PREFIX.get(m.group(1)) if m else None
 
 
+def words(text):
+    return ' %s ' % ' '.join(re.findall('[a-z0-9]+', text.lower().replace("'", ' ')))
+
+
+def costume_char(stem, folder='', title=''):
+    """whose costume a file is: kas06 anywhere in its name, else the only fighter that the file, its folder or the
+    mod is called after, else a name that starts like the game's own (None: nothing says it). mod_core.h does the same"""
+    for m in re.finditer(r'(?<![a-z])([a-z]{3})\d\d(?!\d)', stem.lower()):
+        if m.group(1) in G.PREFIX:
+            return G.PREFIX[m.group(1)]
+    text = words('%s %s %s' % (title or '', folder, stem))
+    named = [i for i, (n, _) in G.CHARS.items() if words(n) in text or ' %s ' % words(n).replace(' ', '') in text]
+    return named[0] if len(named) == 1 else G.PREFIX.get(stem.lower()[:3])
+
+
+def near(costumes, folder):
+    """those of the costumes whose folder is nearest to this one"""
+    def shared(c):
+        a, b = Path(c['folder']).parts, Path(folder).parts
+        n = next((i for i, (x, y) in enumerate(zip(a, b)) if x.lower() != y.lower()), min(len(a), len(b)))
+        return n
+    best = max(map(shared, costumes), default=0)
+    return [c for c in costumes if shared(c) == best]
+
+
 def loose_name(stem):
     """a name for a file of its own: not one of the game's, a kas06.tpr in the mods folder would also be what
     `model = kas06` means"""
@@ -852,20 +1112,169 @@ def pairs_of(files):
     return pairs
 
 
-def plan(files):
-    """what an archive holds: (costumes, stages, notes). A costume: dict(char, stem, tpr, cat, parts);
+def stage_settings(low):
+    """[(section, keys)] of the stages in the .ini files among an archive's files"""
+    out = []
+    for k, v in sorted(low.items()):
+        if k.lower().endswith('.ini') and len(v) < 1 << 20:
+            for s in Ini(v.decode('latin-1')).sections():
+                if s.get('stage') and not s.off:
+                    out.append((s.name, [(a, b) for a, b, _ in s.keys if a in STAGE_KEYS or a == 'tpr']))
+    return out
+
+
+def is_dat(b):
+    """a stage's s.._dat.bin: it starts with the places of its parts"""
+    if len(b) < 64:
+        return False
+    n = struct.unpack_from('>I', b)[0]
+    return 16 <= n <= 0x800 and n % 16 == 0 and n < len(b) and all(x <= len(b) for x in struct.unpack_from('>%dI' % (n // 4), b))
+
+
+def plain_stem(path):
+    """a file's name without what Windows adds to a second copy: 'stage_NY (1).tpr' -> stage_ny"""
+    return re.sub(r'( - copy)?( ?\(\d+\))?$', '', Path(path).stem.lower()).strip()
+
+
+def stage_name(path):
+    """(mod's prefix, stage) of a file called [prefix_]stage_XX.tpr or [prefix_]sXX_dat.bin, else None"""
+    stem = plain_stem(path)
+    if path.lower().endswith('.tpr'):
+        m = re.match(r'(?:(.+)_)?stage_(.+)$', stem)
+    else:       # one of the game's codes at the end, else the first s: sthe_white_storm_dat is not 'torm'
+        m = re.match(r'(?:(.+)_)?s([a-z0-9]+)_dat$', stem)
+        if not m or m.group(2).upper() not in tuple(G.STAGE_NUMBER) + G.FREE_STAGES:
+            m = re.match(r'(?:(.+?)_)??s(.+)_dat$', stem)
+    return m and ((m.group(1) or ''), m.group(2))
+
+
+def dat_of(tpr, bins, alone):
+    """which of bins is the other half of a stage's .tpr (all are names in one folder). alone: it is the only
+    .tpr without a .cat there, so an only .bin is its other half whatever it is called"""
+    me, stem = stage_name(tpr), plain_stem(tpr)
+    for b in bins:
+        if me and plain_stem(b) == (me[0] + '_' if me[0] else '') + 's%s_dat' % me[1] or plain_stem(b) in (stem, stem + '_dat'):
+            return b
+    for b in bins:
+        if me and re.search(r'(^|_)s%s_dat$' % re.escape(me[1]), plain_stem(b)):
+            return b
+    return bins[0] if alone and len(bins) == 1 else None
+
+
+def lonely(names):
+    """the .tpr files among names that have no .cat"""
+    cats = {Path(n).stem.lower() for n in names if n.lower().endswith('.cat')}
+    return [n for n in names if n.lower().endswith('.tpr') and Path(n).stem.lower() not in cats]
+
+
+def loose_files(names):
+    """{path: bytes} of the files the user chose, with what belongs to them in the same folder: a costume's other
+    half, a stage's other half and the settings of a stage"""
+    names = [str(n) for n in names if Path(n).suffix.lower() in FILES]
+    out = {n: Path(n).read_bytes() for n in names}
+
+    def take(p):
+        if p.is_file() and not any(Path(k) == p for k in out):
+            out[str(p)] = p.read_bytes()
+    for n in names:
+        p = Path(n)
+        ext = p.suffix.lower()
+        if ext in ('.tpr', '.cat'):
+            take(p.with_suffix('.cat' if ext == '.tpr' else '.tpr'))
+        if ext not in ('.tpr', '.bin') or ext == '.tpr' and p.with_suffix('.cat').is_file():
+            continue
+        here = [q.name for q in p.parent.iterdir() if q.suffix.lower() in ('.tpr', '.cat', '.bin') and q.is_file()]
+        bins, tprs = [], lonely(here)
+        for q in here:
+            if q.lower().endswith('.bin') and (p.parent / q).stat().st_size < 1 << 25 and is_dat((p.parent / q).read_bytes()):
+                bins.append(q)
+        if ext == '.tpr':
+            mine = dat_of(p.name, bins, len(tprs) == 1)
+        else:
+            mine = next((t for t in tprs if p.name in bins and dat_of(t, bins, len(tprs) == 1) == p.name), None)
+        if mine:
+            take(p.parent / mine)
+    # the settings of a stage: the file Blender writes beside it, or its entry in the doa4lr.ini of that folder
+    for n in [n for n in out if n.lower().endswith('.tpr')]:
+        p = Path(n)
+        q = p.with_name(p.stem + '.doa4lr.ini')
+        if q.is_file():
+            take(q)
+        elif p.with_name(INI).is_file() and not p.with_suffix('.cat').is_file():
+            mine = [(s, keys) for s, keys in stage_settings({INI: p.with_name(INI).read_bytes()}) if (dict(keys).get('tpr') or '').lower() == p.name.lower()]
+            if mine:
+                out[str(p.with_name(p.stem + '.entry.ini'))] = '\n'.join(
+                    '\n'.join(['[%s]' % s] + ['%s = %s' % kv for kv in keys]) for s, keys in mine[:1]).encode('latin-1', 'replace')
+    for n in [n for n in out if n.lower().endswith('.ini')]:
+        for _, keys in stage_settings({n: out[n]}):
+            for k, v in keys:
+                if k in ('tpr', 'dat', 'card', 'image') and v:
+                    take(Path(n).with_name(Path(v).name))
+                elif k == 'water' and len(v.split()) > 1:
+                    take(Path(n).with_name(Path(v.split()[1]).name))
+    return out
+
+
+def plan(files, title='', spare=None):
+    """what an archive holds: (costumes, stages, notes). spare: gets the heads that no costume is sure to own. A costume: dict(char, stem, tpr, cat, parts);
     char None when the file name does not say it; parts: the head models that come with it"""
     low = {k.replace('\\', '/'): v for k, v in files.items()}
     notes, parts, costumes, stages = [], {}, [], []
+
+    def at(folder, name):
+        return next(k for k in low if str(Path(k).parent) == folder and Path(k).name == name)
+    told, by_name = stage_settings(low), {}
+    for k, v in low.items():
+        by_name.setdefault(Path(k).name.lower(), v)
+    taken = set()
+    for name, keys in told:                         # stages with their settings beside them (Blender's .doa4lr.ini)
+        d = dict(keys)
+        code = d['stage'].upper()
+        tpr, dat = by_name.get((d.get('tpr') or '?').lower()), by_name.get((d.get('dat') or '?').lower())
+        card, image = by_name.get((d.get('card') or '?').lower()), by_name.get((d.get('image') or '?').lower())
+        if not d.get('tpr') and not d.get('dat') and code in G.STAGE_NUMBER and (card or image):
+            stages.append(dict(code=code, tpr=None, dat=None, name=name, keys=keys, card=card, image=image))    # a stage of the disc with a new name
+            continue
+        if tpr is None or dat is None or code not in tuple(G.STAGES) + G.FREE_STAGES:
+            if d.get('tpr') or d.get('dat'):
+                notes.append('%s was skipped: %s is not with it' % (name, d.get('dat' if tpr is not None else 'tpr')))
+            continue
+        taken |= {d['tpr'].lower(), d['dat'].lower()}
+        stages.append(dict(code=code, tpr=tpr, dat=dat, name=name, keys=keys, card=card, image=image,
+                           water=by_name.get(((d.get('water') or '').split() + ['?', '?'])[1].lower())))
+    # stages without settings: a .tpr that has no .cat, and its s.._dat.bin
+    folders = {}
+    for k in low:
+        if k.lower().endswith(('.tpr', '.cat', '.bin')) and Path(k).name.lower() not in taken:
+            folders.setdefault(str(Path(k).parent), []).append(Path(k).name)
+    lone = [(d, t) for d, ns in folders.items() for t in lonely(ns)]
+    bins = {d: [n for n in ns if n.lower().endswith('.bin') and is_dat(low[at(d, n)])] for d, ns in folders.items()}
+    every, skip, used = [(d, n) for d, ns in bins.items() for n in ns], set(), set()
+    for d, t in lone:
+        b = low[at(d, t)]
+        mine = dat_of(t, bins[d], len(lonely(folders[d])) == 1)
+        mine = (d, mine) if mine else next(((e, n) for e, n in every if dat_of(t, [n], len(lone) == len(every) == 1)), None)
+        who = stage_name(t) or (mine and stage_name(mine[1]))
+        code = who[1].upper() if who else ''
+        if not mine and not who:
+            continue                                # a costume's half: told below
+        skip.add((d, Path(t).stem.lower()))
+        if b[:4] != b'XPR2':
+            notes.append('%s was skipped: it is not a DOA4 model' % t)
+        elif not mine and code not in G.STAGE_NUMBER:
+            notes.append('%s was skipped: a stage has two files, and the s%s_dat.bin file is not with it' % (t, who[1]))
+        else:
+            used.add(mine)
+            stages.append(dict(code=code if code in G.STAGE_NUMBER or code in G.FREE_STAGES else 'NEW', tpr=b, dat=low[at(*mine)] if mine else None,
+                               name=re.sub(r'^stage_', '', Path(t).stem, flags=re.I), card=by_name.get(Path(t).stem.lower() + '.dsc')))
+    for d, n in every:
+        if (d, n) not in used:
+            notes.append('%s was skipped: a stage has two files, and its .tpr file is not with it' % n)
     for (folder, stem), f in sorted(pairs_of(files).items()):
-        m = re.match(r'stage_([a-z0-9]+)$', stem)
-        if m:
-            code = m.group(1).upper()
-            dat = next((v for k, v in low.items() if Path(k).name.lower() == 's%s_dat.bin' % code.lower()), None)
-            if dat is None or 'tpr' not in f:
-                notes.append('%s: this stage needs the file s%s_dat.bin' % (stem, code))
-            elif code in G.STAGES or code in G.FREE_STAGES:
-                stages.append(dict(code=code, tpr=f['tpr'], dat=dat))
+        if stem + '.tpr' in taken or (folder, stem) in skip:
+            continue
+        if 'tpr' in f and 'cat' not in f:
+            notes.append('%s.tpr was skipped: a costume also needs its .cat file, and a stage also needs its s.._dat.bin file' % stem)
             continue
         if 'tpr' not in f or 'cat' not in f:
             notes.append('%s.%s was skipped: its .%s file is missing' % (stem, 'tpr' if 'tpr' in f else 'cat', 'cat' if 'tpr' in f else 'tpr'))
@@ -876,33 +1285,55 @@ def plan(files):
         if stem in {x.lower() for x in G.DISC_PARTS} or is_head(f['cat']):
             parts.setdefault(folder, []).append((stem, f))
             continue
-        costumes.append(dict(char=G.PREFIX.get(stem[:3]), stem=stem, tpr=f['tpr'], cat=f['cat'], folder=folder, parts=[]))
+        costumes.append(dict(char=costume_char(stem, folder, title), stem=stem, tpr=f['tpr'], cat=f['cat'], folder=folder, parts=[]))
     for folder, ps in parts.items():
         for stem, f in ps:
-            cid = head_char(stem)
-            if cid is None and len({c['char'] for c in costumes}) == 1:
-                cid = costumes[0]['char']
-            owners = [c for c in costumes if c['char'] == cid and c['folder'] == folder] or \
-                [c for c in costumes if c['char'] == cid]
+            cid = head_char(stem)               # a head can have any name: what it says only counts with a costume of that fighter
+            owners = near([c for c in costumes if c['char'] == cid] if cid is not None and cid in {c['char'] for c in costumes} else costumes, folder)
+            if len({c['char'] for c in owners}) > 1:
+                owners = []
             for c in owners:
                 c['parts'].append((stem, f))
             if not owners:
-                notes.append('%s was skipped: it is a head, and no costume uses it' % stem)
+                if spare is not None and costumes:
+                    spare.append((stem, f))
+                    notes.append('%s is a head. To use it, choose a costume and press HEADS' % stem)
+                else:
+                    notes.append('%s was skipped: it is a head, and there is no costume with it' % stem)
+    stages.sort(key=lambda s: dict(s.get('keys', ())).get('select') == '0')      # a stage below comes after
     return costumes, stages, notes
+
+
+def add_costume(lib, char, models):
+    """a costume from [(name, .tpr, .cat)]: the costume, then its hairstyles. -> its section name"""
+    before, names = {p.name for p in lib.folder.iterdir()}, []
+    try:
+        for stem, tpr, cat in models:
+            names.append([lib.put_file(loose_name(stem) + ext, d) for ext, d in (('.tpr', tpr), ('.cat', cat))])
+        keys = [('char', str(char)), ('tpr', names[0][0]), ('cat', names[0][1])]
+        if names[1:]:
+            keys.append(('hair', ', '.join('/'.join(x) for x in names[1:])))
+        return lib.edit(lambda ini: ini.add(loose_name(models[0][0]), keys))
+    except Exception:
+        for p in list(lib.folder.iterdir()):
+            if p.name not in before and p.suffix in ('.tpr', '.cat'):
+                p.unlink(missing_ok=True)
+        raise
 
 
 def install(lib, files, title, source=None, char=None, ask=None):
     """puts an archive's costumes and stages in the mods folder and the manifest.
     Returns (section names, notes); the costumes that came without a head and have more than one to choose
     from go to the list `ask`"""
-    costumes, stages, notes = plan(files)
+    spare = []
+    costumes, stages, notes = plan(files, title, spare)
     for c in costumes:
         if c['char'] is None:
             c['char'] = char
     notes += ['%s: choose the fighter first, the file name does not say whose costume it is' % c['stem'] for c in costumes if c['char'] is None]
     costumes = [c for c in costumes if c['char'] is not None]
     if not costumes and not stages:
-        raise ValueError(notes[0] if notes else 'no DOA4 costume was found in it (.tpr and .cat files)')
+        raise ValueError(notes[0] if notes else 'there is no costume (.tpr and .cat) and no stage (.tpr and s.._dat.bin) in it')
     written = []
     # without a title (loose files) the names stay, but not one of the game's: a kas06.tpr in the
     # mods folder would also be what `model = kas06` means
@@ -932,12 +1363,58 @@ def install(lib, files, title, source=None, char=None, ask=None):
                     bare.append(len(secs))
                 keys += lib.hair_keys(default_hair(c['stem'], c['cat'], c['char']))
             secs.append((name_of(c['stem']), keys))
+        renamed = {}
         for s in stages:
-            secs.append((pre + 'stage_' + s['code'].lower(), [
-                ('stage', s['code']), ('tpr', put(pre + 'stage_%s.tpr' % s['code'], s['tpr'])),
-                ('dat', put(pre + 's%s_dat.bin' % s['code'], s['dat']))]))
-            notes.append('%s: this stage may need extra settings (count =, collision =). Look on its download page' % s['code'])
-        added = lib.edit(lambda ini: [ini.add(n, k) for n, k in secs])
+            if 'keys' in s:
+                new, keys = s['code'] == 'NEW', dict(s['keys'])
+                stem = pre + Path(keys['tpr'] if s['tpr'] else 'stage_' + s['name']).stem
+                old = {'tpr': put(stem + '.tpr', s['tpr']), 'dat': put(pre + Path(keys['dat']).stem + '.bin', s['dat'])} if s['tpr'] else {}
+                if s.get('water'):
+                    w = keys['water'].split()
+                    old['water'] = ' '.join([w[0], put(pre + w[1], s['water'])] + w[2:])
+                own = [(k, old.get(k, v)) for k, v in s['keys'] if k not in ('card', 'image')]
+                if new or s['card'] or s['image']:
+                    title_ = keys.get('name') or s['name'].replace('_', ' ')
+                    card = s['card']
+                    if card is None or len(card) != stagecard.SIZE:
+                        card = stagecard.make(card_picture(s['image']) if s['image'] else None, title_)
+                    own.insert(1, ('card', put(stem + '.dsc', card)))
+                renamed[len(secs)] = s['name'].lower()
+                secs.append((pre + s['name'], own))
+                continue
+            code = s['code']
+            if s['dat'] is None:            # a repainted stage of the game: the other half is the game's own
+                own = lib.game_stage(code), lib.game_stage(code, True)
+                if not all(own) or [x[:2] for x in meshes(own[0].read_bytes())] != [x[:2] for x in meshes(s['tpr'])]:
+                    notes.append('stage_%s was skipped: a stage has two files, and the s%s_dat.bin file is not with it' % (code, code))
+                    continue
+                s['dat'] = own[1].read_bytes()
+                notes.append("%s came without its s%s_dat.bin file, so the game's own one is used" % (Path(s['name']).name, code))
+            tag = code if code != 'NEW' else re.sub(r'[^A-Za-z0-9]+', '_', s['name']).strip('_') or 'new'
+            keys = [('stage', code), ('tpr', put(pre + 'stage_%s.tpr' % tag, s['tpr'])), ('dat', put(pre + 's%s_dat.bin' % tag, s['dat']))]
+            if code == 'NEW':
+                title_ = tag.replace('_', ' ')
+                keys[1:1] = [('name', title_), ('card', put(pre + 'stage_%s.dsc' % tag, stagecard.make(None, title_)))]
+                notes.append('%s has no settings file (.doa4lr.ini), so its floor is flat and has no walls. Export it again from Blender to get one' % title_)
+            else:
+                notes.append('%s: this stage may need extra settings (count =, collision =). Look on its download page' % code)
+            if s.get('card') and len(s['card']) == stagecard.SIZE:
+                keys = [x for x in keys if x[0] != 'card'] + [('card', put(pre + 'stage_%s.dsc' % tag, s['card']))]
+            secs.append((pre + 'stage_' + tag.lower(), keys))
+        if not secs:
+            raise ValueError(notes[0])
+        for stem, f in spare:
+            put(name_of(stem) + '.tpr', f['tpr']), put(name_of(stem) + '.cat', f['cat'])
+
+        def add(ini):
+            names = [ini.add(n, k) for n, k in secs]
+            now = {old: names[i] for i, old in renamed.items()}
+            for i in renamed:                       # the stage below has a new section name too
+                low_ = dict(secs[i][1]).get('below', '').lower()
+                if low_ in now:
+                    ini.set(names[i], 'below', now[low_])
+            return names
+        added = lib.edit(add)
     except Exception:
         for n in written:
             (lib.folder / n).unlink(missing_ok=True)

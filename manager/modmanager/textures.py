@@ -200,6 +200,19 @@ def decode_color(c, dxt1):
     return pal[np.arange(len(c))[:, None], idx], three[:, None] & (idx == 3)
 
 
+def picture(fmt, w, h, c):
+    """DXT blocks in reading order -> (h, w, 4)"""
+    px = np.empty((len(c), 16, 4), np.uint8)
+    px[:, :, :3], holes = decode_color(c[:, -8:], fmt == DXT1)
+    px[:, :, 3] = np.where(holes, 0, 255)
+    if fmt == DXT5:
+        px[:, :, 3] = decode_alpha(c[:, :8])
+    elif fmt == DXT3:
+        px[:, :, 3] = np.stack([c[:, :8] & 15, c[:, :8] >> 4], -1).reshape(-1, 16) * 17
+    bw, bh = (w + 3) // 4, (h + 3) // 4
+    return px.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)[:h, :w].copy()
+
+
 def decode_alpha(c):
     a0, a1 = c[:, 0:1].astype(np.int32), c[:, 1:2].astype(np.int32)
     k = np.arange(8)

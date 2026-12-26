@@ -28,6 +28,7 @@ import updater
 from lights import SELECT as LIGHTS
 from ini import Section
 from music_tab import MusicTab
+from old_games import OldGames
 from preview import Preview
 from skin import H, W, GameFiles, Skin, dim
 from tex_tab import TEX_VIEW, TexTab
@@ -40,8 +41,14 @@ TOP, BOTTOM = 132, 596
 BIG_VIEW = (40, TOP, 780, BOTTOM)
 SMALL_VIEW = (800, TOP, 1240, 424)
 
+# the parts of the costume list: (which costumes, button, tip)
+GAMES = [('', 'ALL', 'Every costume'), ('4', 'DOA4', 'The costumes that DOA4 has itself'),
+         ('hc', 'DOA2HC', 'The costumes you imported from Dead or Alive 2 Hard*Core'),
+         ('2', 'DOA2U', 'The costumes you imported from Dead or Alive 2 Ultimate'), ('3', 'DOA3', 'The costumes you imported from Dead or Alive 3'),
+         ('mod', 'MODS', 'Costumes and recolors made by players')]
 
-class App(TexTab, MusicTab):
+
+class App(TexTab, MusicTab, OldGames):
     TEX = TEXTURES
 
     def __init__(self, root, settings_file, mods=None, game=None, exe=None):
@@ -68,11 +75,12 @@ class App(TexTab, MusicTab):
         self.char = self.conf.get('char', 5) if self.conf.get('char', 5) in G.CHARS or self.conf.get('char', 5) is None else 5
         self.cur = None                    # ('sec', name) or ('game', model)
         self.col = 1                       # costumes tab: 0 the fighters, 1 the list
+        self.game_tab = 0                  # ... and whose costumes the list has (GAMES)
         self.scroll = {}
         self.row = {t: 0 for t in range(8)}
         self.look_edit, self.mat_edit = {}, {}
         self.part_i, self.hair_i = 0, 0
-        self.stage_sel = None
+        self.stage_sel, self.st_page, self.st_game = None, 0, G.SELECTABLE[0]    # stages tab: 0 yours, 1 the game's
         self.model, self.sent, self.view_img, self.last_view = None, None, None, None
         self.work, self.results = queue.Queue(), queue.Queue()
         self.gb = dict(mods=None, error=None, sel=0, info={}, pics={}, busy=None, wanted=set())
@@ -222,8 +230,11 @@ class App(TexTab, MusicTab):
             self.pad()
             self.link_tick()
             if self.dirty:
-                self.dirty = False
+                self.dirty = self.field_dirty = False
                 self.redraw()
+            elif self.field_dirty:
+                self.field_dirty = False
+                self.redraw_field()
             self.show_view()
             self.tx_tick()
         except Exception:
@@ -267,24 +278,47 @@ class App(TexTab, MusicTab):
         key = key or self.cur
         if not key or not self.lib:
             return None
+        if key[0] == 'stage':
+            s = Section(key[1], 0, False, '')
+            s.keys = [('stage', key[1], 0)]
+            return s
         return self.lib.ini.find(key[1]) if key[0] == 'sec' else self.game_section(key[1])
+
+    def cur_stage(self):
+        """the editors show a stage, not a costume"""
+        s = self.section()
+        return s if s and self.lib.is_stage(s) else None
 
     def costume_rows(self):
         """[(kind, ...)] of the list: ('head', text) or ('row', key, section)"""
+        game, out = GAMES[self.game_tab][0], []
         cs = [s for s in self.lib.costumes() if self.char is None or s.get('char') == str(self.char)]
-        new, re_ = [s for s in cs if self.lib.is_new(s)], [s for s in cs if not self.lib.is_new(s)]
-        out = [('head', 'NEW COSTUMES', len(new))] + [('row', ('sec', s.name), s) for s in new]
-        out += [('head', 'RECOLORS', len(re_))] + [('row', ('sec', s.name), s) for s in re_]
-        if self.char is not None:
-            p = G.CHARS[self.char][1]
-            disc = sorted(m for m in G.DISC if m[:3] == p)
+        for g, name in (('hc', 'DOA2 HARDCORE'), ('2', 'DOA2 ULTIMATE'), ('3', 'DOA3')):
+            old = [s for s in cs if self.lib.game_of(s) == g]
+            if game == g or not game and old:
+                out += [('head', name, len(old))] + [('row', ('sec', s.name), s) for s in old]
+        if game in ('', 'mod'):
+            cs = [s for s in cs if not self.lib.game_of(s)]
+            for name, those in ('NEW COSTUMES', [s for s in cs if self.lib.is_new(s)]), ('RECOLORS', [s for s in cs if not self.lib.is_new(s)]):
+                out += [('head', name, len(those))] + [('row', ('sec', s.name), s) for s in those]
+        if game == '4' or not game and self.char is not None:
+            of = [self.char] if self.char is not None else sorted(G.CHARS, key=lambda k: G.CHARS[k][0])
+            disc = [m for c in of for m in sorted(G.DISC) if m[:3] == G.CHARS[c][1]]
             out += [('head', "THE GAME'S COSTUMES", len(disc))] + [('row', ('game', m), None) for m in disc]
         return out
+
+    def next_game(self, k=None):
+        """the costumes of one game only"""
+        self.game_tab, self.col, self.dirty = (self.game_tab + 1) % len(GAMES) if k is None else k, 1, True
+        self.scroll['list'] = 0
+        self.ensure_cur()
 
     def keys_shown(self):
         return [r[1] for r in self.costume_rows() if r[0] == 'row']
 
     def ensure_cur(self):
+        if self.tab in (SPECULAR, TEXTURES) and self.cur_stage():
+            return
         keys = self.keys_shown()
         if self.cur not in keys:
             self.cur = keys[0] if keys else None
@@ -303,10 +337,17 @@ class App(TexTab, MusicTab):
 
     def title(self, key=None):
         key = key or self.cur
-        return key[1] if key else ''
+        if not key:
+            return ''
+        if key[0] == 'stage':
+            return G.STAGES[key[1]][0]
+        s = self.section(key) if key[0] == 'sec' else None
+        return s.get('name') if s and self.lib.is_stage(s) and s.get('name') else key[1]
 
     # the model the preview shows and its materials
     def load_model(self):
+        if self.modal and self.modal['kind'] == 'old':
+            return self.old_model()
         s = self.section()
         if not s:
             self.model = None
@@ -314,6 +355,8 @@ class App(TexTab, MusicTab):
         if self.modal and self.modal['kind'] == 'heads':
             s = self.with_head(s, self.modal['shown'])
         f = self.lib.files(s, 0 if self.modal else self.hair_i)
+        if self.lib.is_stage(s):
+            return self.load_stage(s, f)
         paths = [str(f[k][0]) if k in f and f[k][0] else '' for k in ('tpr', 'cat', 'tpr2', 'cat2')]
         if self.model and self.model['paths'] == paths and self.model['char'] == s.get('char'):
             return
@@ -332,6 +375,19 @@ class App(TexTab, MusicTab):
         self.model = dict(paths=paths, char=s.get('char'), mats=mats, base=dict(mats))
         self.part_i = min(self.part_i, max(0, len(mats) - 1))
         self.sent = None
+
+    def load_stage(self, s, f):
+        paths = [str(f['tpr'][0] or ''), '', '', '']
+        if self.model and self.model['paths'] == paths and self.model.get('stage') == s.get('stage'):
+            return
+        mats = []
+        try:        # only the parts the game gives a shine
+            mats = [((0, o, m), v) for o, m, v in M.meshes(paths[0]) if v[3] > 0] if paths[0] else []
+        except (ValueError, OSError, IndexError, shine.struct.error):
+            pass
+        self.model = dict(paths=paths, char=None, mats=mats, base=dict(mats), stage=s.get('stage'), dat=str(f['dat'][0] or ''),
+                          number=self.lib.stage_number(s, paths[0]) if paths[0] else -1)
+        self.part_i, self.sent = min(self.part_i, max(0, len(mats) - 1)), None
 
     def look_of(self, key=None):
         key = key or self.cur
@@ -354,6 +410,8 @@ class App(TexTab, MusicTab):
             (key in self.mat_edit and M.Library.material_lines(self.mat_edit[key]) != M.Library.material_lines(self.lib.materials(s)))
 
     def view_box(self):
+        if self.lib and self.modal and self.modal['kind'] == 'old':
+            return SMALL_VIEW
         if (self.modal and self.modal['kind'] != 'heads') or not self.cur or not self.lib:
             return None   # (the head list leaves it free: it shows the head under the cursor)
         return SMALL_VIEW if self.tab == COSTUMES else BIG_VIEW if self.tab in (ALPHA, SPECULAR) else TEX_VIEW if self.tab == TEXTURES else None
@@ -372,8 +430,9 @@ class App(TexTab, MusicTab):
             self.canvas.itemconfigure(self.view_item, state='hidden')
             return
         s = self.section()
-        look = self.look_of() if self.tab == ALPHA or (self.tab == COSTUMES and self.lib.is_alpha(s)) else None
-        mats = self.mats_of()
+        old = bool(self.modal and self.modal['kind'] == 'old')
+        look = None if old else self.look_of() if self.tab == ALPHA or (self.tab == COSTUMES and self.lib.is_alpha(s)) else None
+        mats = {} if old else self.mats_of()
         want = (tuple(self.model['paths']), str(look), str(sorted(mats.items())))
         x, y = self.off[0] + (box[0] + 2) * self.scale, self.off[1] + (box[1] + 2) * self.scale
         w, h = int((box[2] - box[0] - 4) * self.scale), int((box[3] - box[1] - 4) * self.scale)
@@ -391,17 +450,23 @@ class App(TexTab, MusicTab):
         if self.sent != (want, size):
             if self.sent is None or fresh:
                 if self.model.get('loaded') != want[0] or self.preview.loads == 0:
-                    self.preview.load(*self.model['paths'])
+                    stage = self.model.get('stage')
+                    if stage:
+                        self.preview.stage(want[0][0], self.model['dat'], self.model['number'])
+                    else:
+                        self.preview.load(*self.model['paths'])
                     c = self.model['char'] or ''
                     self.preview.send('lights ' + ' '.join('%g' % x for x in LIGHTS[int(c) if c.isdigit() and int(c) < len(LIGHTS) else 5]))
                     self.model['loaded'] = want[0]
                     self.tx_resend()
-                    for (p, o, m), v in self.model['mats']:
+                    for (p, o, m), v in () if stage else self.model['mats']:
                         self.preview.send('color %d %d %d %s' % (p, o, m, ' '.join('%g' % x for x in v[4:12])))
                 self.preview.send('size %d %d' % size)
             for (p, o, m), v in self.model['mats']:
                 now = mats.get((p, o, m), v[:4])
-                if fresh or self.shown_mats.get((p, o, m)) != now:
+                if fresh and self.model.get('stage') and (p, o, m) not in mats:
+                    self.shown_mats[(p, o, m)] = list(now[:4])      # a stage's own values are in its file
+                elif fresh or self.shown_mats.get((p, o, m)) != now:
                     self.preview.send('mat %d %d %d %g %g %g %g' % ((p, o, m) + tuple(now[:4])))
                     self.shown_mats[(p, o, m)] = list(now[:4])
             t, a = look or (G.TINT, G.AURA)
@@ -451,24 +516,48 @@ class App(TexTab, MusicTab):
             (self.draw_costumes, self.draw_alpha, self.draw_specular, self.draw_textures, self.draw_stages, self.draw_music, self.draw_banana, self.draw_options)[self.tab](im)
         if self.modal:
             box = {COSTUMES: SMALL_VIEW, ALPHA: BIG_VIEW, SPECULAR: BIG_VIEW, TEXTURES: TEX_VIEW}.get(self.tab)
-            if box and self.last_view and self.cur:
+            if box and self.last_view and self.cur and self.modal['kind'] != 'old':
                 im.paste(self.last_view.resize((box[2] - box[0] - 4, box[3] - box[1] - 4)), (box[0] + 2, box[1] + 2))
-            view = im.crop(SMALL_VIEW) if self.modal['kind'] == 'heads' else None
+            view = im.crop(SMALL_VIEW) if self.modal['kind'] in ('heads', 'old') else None
             im = dim(im)
             if view:
                 im.paste(view, SMALL_VIEW[:2])
-            self.hits, self.in_modal, self.tip = [], True, ''
+            self.hits, self.in_modal, self.tip = [h for h in self.hits if h[3][0] == 'key'], True, ''     # the footer stays
             self.draw_modal(im)
         self.draw_tip(im)
         return im
 
     def redraw(self):
-        im = self.picture()
+        im = self.whole = self.picture()
         if self.scale != 1.0:
             im = im.resize((max(1, round(W * self.scale)), max(1, round(H * self.scale))), Image.LANCZOS if self.scale < 1 else Image.BICUBIC)
         self.image = ImageTk.PhotoImage(im)
         self.canvas.itemconfigure(self.item, image=self.image)
         self.canvas.coords(self.item, *self.off)
+        if self.field_item:
+            self.canvas.itemconfigure(self.field_item, state='hidden')
+
+    whole, field_item, field_dirty = None, None, False
+
+    def redraw_field(self):
+        """while typing or selecting only the text box is drawn again: the whole window takes too long"""
+        m, hits = self.modal, self.hits
+        if not m or m['kind'] != 'text' or 'field' not in m or not self.whole:
+            return self.redraw()
+        self.hits = []
+        self.draw_field(self.whole, m['box'])
+        self.hits = hits
+        k, b = self.scale, m['box']
+        x0, y0, x1, y1 = int(b[0] * k), int(b[1] * k), min(round(W * k), int(b[2] * k) + 1), min(round(H * k), int(b[3] * k) + 1)
+        im = self.whole.crop(b) if k == 1 else self.whole.resize((x1 - x0, y1 - y0), Image.LANCZOS if k < 1 else Image.BICUBIC, (x0 / k, y0 / k, min(W, x1 / k), min(H, y1 / k)))
+        if k == 1:
+            x0, y0 = b[:2]
+        self.field_image = ImageTk.PhotoImage(im)
+        if not self.field_item:
+            self.field_item = self.canvas.create_image(0, 0, anchor='nw')
+        self.canvas.itemconfigure(self.field_item, image=self.field_image, state='normal')
+        self.canvas.coords(self.field_item, self.off[0] + x0, self.off[1] + y0)
+        self.canvas.tag_raise(self.field_item)
 
     def draw_frame(self, im):
         s = self.skin
@@ -490,8 +579,8 @@ class App(TexTab, MusicTab):
             x += lab.width + gap
         # the footer
         s.put(im, s.base.image(29).crop((0, 0, 384, 46)), 60, 668, .85)
-        x = 1236
-        for key, what, cmd in reversed(self.keys_help()):
+        x, keys = 1236, self.keys_help()
+        for key, what, cmd in reversed(keys):
             w, k = s.width(what, 19), s.width(key, 15) + 18
             x0 = x - w - k - 8
             hot = self.hover == ('key', key)
@@ -500,7 +589,7 @@ class App(TexTab, MusicTab):
             im.paste((70, 76, 80) if hot else (44, 48, 52), (x0 + 1, 669, x0 + k - 1, 691))
             s.text(im, x0 + k / 2, 673, key, 15, WHITE, 'c', False)
             self.hits.append(((x0, 664, x, 698), lambda c=cmd: self.modal_key(c, '') if self.modal else self.command(c), '', ('key', key)))
-            x = x0 - 24
+            x = x0 - (24 if len(keys) < 6 else 14)      # the logo is on the left
 
     def keys_help(self):
         """(key, what it does, command) of the footer; each can be clicked"""
@@ -510,15 +599,18 @@ class App(TexTab, MusicTab):
                 return [('Esc', 'Cancel', 'B')]
             return ([('Enter', 'Update now' if os.environ.get('DOA4MM_EXE') else 'Open download page', 'A'), ('F', 'Skip this version', 'X')] if u['info'] and u['info']['new'] else
                     [('Enter', 'Try again', 'A')] if u['error'] else []) + [('Up / Down', 'Scroll', 'Down'), ('Esc', 'Close', 'B')]
-        if self.modal and self.modal['kind'] == 'heads':
-            return [('Enter', 'Add / remove', 'A'), ('F', 'Done', 'X'), ('Esc', 'Cancel', 'B')]
+        if self.modal and self.modal['kind'] in ('heads', 'old'):
+            return [('Enter', 'Add / remove', 'A'), ('F', 'Done', 'X'), ('Esc', 'Cancel', 'B')] if self.modal['kind'] == 'heads' else [('Enter', 'Select', 'A')] + (
+                [('H', 'Next hairstyle', 'H')] if any(c.others for c in self.modal['costumes']) else []) + [('F', 'Import', 'X'), ('Esc', 'Back', 'B')]
+        if self.modal and self.modal['kind'] == 'text':
+            return [('Enter', 'OK', 'A'), ('Esc', 'Cancel', 'B')]
         if self.modal:
             return [('Enter', 'Select', 'A')] + ([] if self.modal.get('must') else [('Esc', 'Back', 'B')])
-        return {COSTUMES: [('Enter', 'Options', 'A'), ('Space', 'On / off', 'X'), ('Insert', 'Add files', 'Y'), ('Delete', 'Remove', 'Del')],
+        return {COSTUMES: [('Enter', 'Options', 'A'), ('Space', 'On / off', 'X'), ('T', 'Select', 'tick'), ('Ins', 'Add files', 'Y'), ('Del', 'Remove', 'Del'), ('P', 'Next game', 'page')],
                 ALPHA: [('Enter', 'Select', 'A'), ('F', 'Face / body', 'X'), ('C', 'Choose costume', 'Y')],
-                SPECULAR: [('Enter', 'Select', 'A'), ('F', 'Show part', 'X'), ('C', 'Choose costume', 'Y')],
-                TEXTURES: [('Up / Down', 'Texture', 'Down'), ('F', 'Show on model', 'X'), ('Ctrl+Z', 'Undo', 'undo'), ('C', 'Choose costume', 'Y')],
-                STAGES: [('Enter', 'Options', 'A'), ('Space', 'On / off', 'X'), ('Insert', 'Add stage', 'Y'), ('Delete', 'Remove', 'Del')],
+                SPECULAR: [('Enter', 'Select', 'A'), ('F', 'Show part', 'X'), ('C', 'Choose stage' if self.cur_stage() else 'Choose costume', 'Y')],
+                TEXTURES: [('Up / Down', 'Texture', 'Down'), ('F', 'Show on model', 'X'), ('Ctrl+Z', 'Undo', 'undo'), ('C', 'Choose stage' if self.cur_stage() else 'Choose costume', 'Y')],
+                STAGES: [('Enter', 'Options', 'A')] + ([] if self.st_page else [('Space', 'On / off', 'X'), ('Ins', 'Import', 'Y'), ('Del', 'Remove', 'Del')]) + [('P', 'Original stages' if not self.st_page else 'My stages', 'page')],
                 MUSIC: [('Enter', 'Choose song' if self.mu_page else 'Options', 'A')] + ([] if self.mu_page else [
                     ('Space', 'Play loop', 'X'), ('Insert', 'Add song', 'Y')]) + [('Left / Right', 'Page', 'Right' if not self.mu_page else 'Left')],
                 BANANA: [('Enter', 'Install', 'A'), ('O', 'Open page', 'X'), ('F5', 'Refresh', 'Y')],
@@ -537,9 +629,14 @@ class App(TexTab, MusicTab):
             if stop:
                 text, color = 'The game cannot read your mod list (doa4lr.ini). Problem in [%s]: %s' % stop[0][1:], RED
         if text:
-            w = min(1200, s.width(text, 20) + 60)
-            s.dark(im, (640 - w / 2, 606, 640 + w / 2, 640), .8, (0, 0, 0), None)
-            s.text(im, 640, 612, text, 20, color, 'c', width=1150)
+            if s.width(text, 20) <= 1140:
+                lines, size, y = [text], 20, 612
+            else:                       # a long one: two lines of smaller letters
+                lines, size, y = s.wrap(text, 16, 1140, 2), 16, 605
+            w = max(s.width(x, size) for x in lines) + 60
+            s.dark(im, (640 - w / 2, 602 if len(lines) > 1 else 606, 640 + w / 2, 643 if len(lines) > 1 else 640), .8, (0, 0, 0), None)
+            for k, line in enumerate(lines):
+                s.text(im, 640, y + 18 * k, line, size, color, 'c', width=1150)
 
     def panel(self, im, box, title=None):
         self.skin.dark(im, box)
@@ -609,14 +706,20 @@ class App(TexTab, MusicTab):
         # the list
         box = (330, TOP, 784, BOTTOM)
         self.panel(im, box)
+        x = 338
+        for k, (_, label, tip) in enumerate(GAMES):
+            x, at = x + 31 + 10 * len(label), x
+            self.btn(im, (at, TOP + 8, x - 4, TOP + 34), label, lambda k=k: self.next_game(k), tip, on=k == self.game_tab, size=15)
         rows = self.costume_rows()
         sel = next((i for i, r in enumerate(rows) if r[0] == 'row' and r[1] == self.cur), None)
 
         def draw(i, b):
             r = rows[i]
             if r[0] == 'head':
-                t = s.chrome(r[1].replace("'", ''), 'small', 22)
-                s.put(im, t, b[0] + 8, b[1] + 4)
+                if any(c.isdigit() for c in r[1]):      # the title letters have no numbers
+                    s.text(im, b[0] + 12, b[1] + 5, r[1], 19, WHITE)
+                else:
+                    s.put(im, s.chrome(r[1].replace("'", ''), 'small', 22), b[0] + 8, b[1] + 4)
                 s.text(im, b[2] - 12, b[1] + 6, str(r[2]), 18, DIM, 'r')
                 im.paste((80, 100, 108), (b[0] + 10, b[3] - 2, b[2] - 10, b[3] - 1))
                 return
@@ -629,25 +732,55 @@ class App(TexTab, MusicTab):
             off, bad = c is not None and c.off, c is not None and self.problem(c.name)
             x = b[0] + 14
             if c is not None:
+                on = c.name in self.ticked
+                over = self.hit((b[0], b[1], b[0] + 30, b[3]), lambda: self.tick_row(c.name), 'Select several costumes to remove them or give them to another fighter', ('tick', c.name))
+                im.paste(WHITE if over else (110, 128, 136), (b[0] + 8, b[1] + 6, b[0] + 25, b[1] + 23))
+                im.paste((40, 150, 60) if on else (14, 22, 28), (b[0] + 10, b[1] + 8, b[0] + 23, b[1] + 21))
+                x += 20
                 im.paste(RED if bad else (90, 96, 98) if off else GREEN, (x, b[1] + 10, x + 8, b[1] + 18))
                 x += 18
                 if self.char is None and c.get('char', '').isdigit() and int(c.get('char')) in G.CHARS:
                     im.paste(s.face(int(c.get('char')), 42, 24, not off), (x, b[1] + 2))
                     x += 50
+            elif self.char is None:
+                im.paste(s.face(G.PREFIX[key[1][:3]], 42, 24, True), (x, b[1] + 2))
+                x += 50
             name = c.name if c is not None else key[1]
             s.text(im, x, b[1] + 4, name + (' *' if self.unsaved(key) else ''), 19,
                    DIM if off else YELLOW if key == self.cur else WHITE, width=b[2] - x - 130)
             tag = 'OFF' if off else self.kind(c) if c is not None else ''
             s.text(im, b[2] - 12, b[1] + 6, tag, 15, RED if off else BLUE, 'r')
-        self.rows_view(im, 'list', (box[0] + 4, box[1] + 6, box[2] - 4, box[3] - 44), len(rows), 29, sel, draw)
+        self.rows_view(im, 'list', (box[0] + 4, box[1] + 40, box[2] - 4, box[3] - 44), len(rows), 29, sel, draw)
+        if len(rows) < 2:
+            t = {'2': 'No costumes from DOA2 Ultimate yet. Click IMPORT... to add some.',
+                 '3': 'No costumes from DOA3 yet. Click IMPORT... to add some.',
+                 'hc': 'No costumes from DOA2 Hard*Core yet. Click IMPORT... to add some.'}.get(GAMES[self.game_tab][0], '')
+            for k, line in enumerate(s.wrap(t, 17, box[2] - box[0] - 48, 3)):
+                s.text(im, box[0] + 24, box[1] + 86 + 24 * k, line, 17, DIM)
         self.btn(im, (box[0] + 12, box[3] - 36, box[0] + 152, box[3] - 8), 'ADD FILES...', self.add_files,
                  'Add a costume from this PC: its .tpr and .cat files, or a .zip / .7z / .rar with them inside')
+        self.btn(im, (box[0] + 312, box[3] - 36, box[0] + 452, box[3] - 8), 'IMPORT...', self.old_menu,
+                 'Add costumes from DOA2 Ultimate, DOA3 or DOA2 Hard*Core')
         self.btn(im, (box[0] + 162, box[3] - 36, box[0] + 302, box[3] - 8), 'GET MODS', lambda: self.go(BANANA), 'Find and download costumes from GameBanana')
         # the chosen costume
         self.draw_view(im, SMALL_VIEW)
         key, c = self.cur, self.section()
         box = (800, 432, 1240, BOTTOM)
         self.panel(im, box)
+        cells = [(814 + i % 4 * 104, 482 + i // 4 * 28) for i in range(16)]
+
+        def cell(i, label, *a, **k):
+            x, y = cells[i]
+            self.btn(im, (x, y, x + 98, y + 25), label.upper(), *a, size=14 if len(label) < 9 else 13, **k)
+        self.ticked = tuple(s_.name for s_ in self.tick_sections()) if self.ticked else ()      # (some may be gone by now)
+        if self.ticked:
+            n = len(self.ticked)
+            s.text(im, 814, 440, '%d costume%s selected' % (n, 's' * (n > 1)), 19, YELLOW)
+            for i, (label, fn, tip, ok) in enumerate(self.ticked_actions()):
+                cell(i, label, fn, tip, enabled=ok)
+            for k, line in enumerate(s.wrap(', '.join(self.ticked), 16, 412, 2)):
+                s.text(im, 814, 548 + 20 * k, line, 16, DIM, width=412)
+            return
         if not c:
             return
         real = key[0] == 'sec'
@@ -658,13 +791,8 @@ class App(TexTab, MusicTab):
         hair = c.get('hair') or c.get('extra') or c.get('extra_tpr')
         s.text(im, 814, 460, 'Will not show in the game: ' + bad if bad else 'Heads: ' + (hair or 'its own') if not real or not c.off else
                'Turned off: it does not show in the game', 17, RED if bad else DIM, width=412)
-        cells = [(814 + i % 4 * 104, 484 + i // 4 * 36) for i in range(12)]
-
-        def cell(i, *a, **k):
-            x, y = cells[i]
-            self.btn(im, (x, y, x + 98, y + 29), *a, **k)
         for i, (label, fn, tip, ok) in enumerate(self.costume_actions()):
-            cell(i, label.upper(), fn, tip, enabled=ok)
+            cell(i, label, fn, tip, enabled=ok)
 
     def kind(self, c):
         t = []
@@ -685,24 +813,105 @@ class App(TexTab, MusicTab):
         return [('Turn on' if c.off else 'Turn off', self.toggle, 'Hide this costume in the game, or show it again. Nothing is deleted', real),
                 ('Rename', self.rename, 'Change the name used in your mod list. The game does not show this name', real),
                 ('Heads', self.choose_heads, 'Choose which heads and hairstyles this costume can use, or add your own', real and int(c.get('char', -1)) in G.HAIR),
-                ('Remove', self.ask_remove, 'Remove it from doa4lr.ini and delete its files from the mods folder', real),
+                ('Fighter', self.ask_fighter, 'Give this costume to another fighter' if real else 'Add this costume to another fighter. The original stays where it is', True),
                 ('Alpha', lambda: self.go(ALPHA), 'Make this costume look see-through and glowing, like Alpha-152', True),
                 ('Specular', lambda: self.go(SPECULAR), 'Change how shiny each part of this costume is, and the color of the shine', True),
                 ('Textures', lambda: self.go(TEXTURES), 'Recolor or paint the textures of this costume and its heads', True),
+                ('View %d/%d' % (self.hair_i + 1, n) if n > 1 else 'View', self.next_hair, 'Show the next head in the preview', n > 1),
                 ('Replace', self.ask_replace, 'Swap the body or the head for another model, such as one you made in Blender', True),
                 ('Export', self.export_costume, 'Copy the model files to a folder, so you can open them in Blender: body, head or both', True),
-                ('Earlier', lambda: self.move(-1), "Move this costume up in the fighter's list", real and i > 0),
-                ('Later', lambda: self.move(1), "Move this costume down in the fighter's list", real and 0 <= i < len(same) - 1),
-                ('View %d/%d' % (self.hair_i + 1, n) if n > 1 else 'View', self.next_hair, 'Show the next head in the preview', n > 1)]
+                ('Select', self.tick_row, 'Select this costume. You can select several and remove them or give them to another fighter at once', real),
+                ('Remove', self.ask_remove, 'Remove this costume and move its files to the Recycle Bin', real),
+                ('Move Up', lambda: self.move(-1), 'Show this costume earlier in the costume list of the game', real and i > 0),
+                ('Move Down', lambda: self.move(1), 'Show this costume later in the costume list of the game', real and 0 <= i < len(same) - 1)]
+
+    # -- several costumes at once
+    ticked = ()         # the names of the costumes with a tick
+
+    def tick_row(self, name=None):
+        """the tick of one costume, or of the chosen one"""
+        if name is None:
+            if not self.cur or self.cur[0] != 'sec':
+                return self.say('This is a costume of the game. You can only select the costumes that you added', YELLOW)
+            name = self.cur[1]
+        self.ticked = tuple(n for n in self.ticked if n != name) if name in self.ticked else tuple(self.ticked) + (name,)
+        self.dirty = True
+
+    def tick_all(self):
+        names = [k[1] for k in self.keys_shown() if k[0] == 'sec']
+        more = [n for n in names if n not in self.ticked]
+        self.ticked = tuple(self.ticked) + tuple(more) if more else tuple(n for n in self.ticked if n not in names)
+        self.dirty = True
+
+    def tick_none(self):
+        self.ticked, self.dirty = (), True
+
+    def tick_sections(self):
+        return [s for s in self.lib.costumes() if s.name in self.ticked]
+
+    def tick_enable(self, on):
+        names = [s.name for s in self.tick_sections()]
+        self.do(lambda: self.lib.edit(lambda ini: [ini.enable(n, on) for n in names] and None), '%d costumes are %s' % (len(names), 'on' if on else 'off'))
+
+    def ticked_actions(self):
+        return [('Remove', self.ask_remove, 'Remove all selected costumes and move their files to the Recycle Bin', True),
+                ('Fighter', self.ask_fighter, 'Give all selected costumes to another fighter', True),
+                ('Turn on', lambda: self.tick_enable(True), 'Show all selected costumes in the game', True),
+                ('Turn off', lambda: self.tick_enable(False), 'Hide all selected costumes in the game. Nothing is deleted', True),
+                ('Select all', self.tick_all, 'Select every costume of this list, or none of them if they already are', True),
+                ('Cancel', self.tick_none, 'Select none', True)]
+
+    def ask_fighter(self):
+        """whose costume should it be?"""
+        todo = self.tick_sections() or [self.section()]
+        ids = sorted(G.CHARS, key=lambda k: G.CHARS[k][0])
+        same = {s.get('char') for s in todo}
+        ids = [i for i in ids if same != {str(i)}]
+        what = self.title() if len(todo) == 1 else '%d costumes' % len(todo)
+        self.modal = dict(kind='menu', title='CHANGE FIGHTER', sel=0,
+                          lines=['Who should wear %s?' % what, 'This works best between fighters with a similar body, like Kasumi and Ayane.'],
+                          items=[(G.CHARS[i][0], lambda i=i: self.ask_fighter_head(todo, i)) for i in ids])
+        self.dirty = True
+
+    def ask_fighter_head(self, todo, char):
+        if char not in G.HAIR or not any(self.lib.hair_items(s) for s in todo):
+            return self.change_fighter(todo, char, False)
+        who = G.CHARS[char][0]
+        self.modal = dict(kind='menu', title='CHANGE FIGHTER', sel=0, lines=['Which head should %s have?' % ('it' if len(todo) == 1 else 'they')],
+                          items=[("%s's head" % who, lambda: self.change_fighter(todo, char, False)),
+                                 ('The head %s now' % ('it has' if len(todo) == 1 else 'they have'), lambda: self.change_fighter(todo, char, True)), ('Cancel', None)])
+        self.dirty = True
+
+    def change_fighter(self, todo, char, keep):
+        r = self.do(lambda: self.lib.change_fighter(todo, char, keep))
+        if not r:
+            return
+        names, bad = r
+        who = G.CHARS[char][0]
+        self.ticked = tuple(bad) if len(todo) > 1 else ()
+        if names:
+            self.show_added(names)
+        text = ('%s now has %s' % (who, names[0]) if len(names) == 1 else '%s now has %d more costumes' % (who, len(names))) if names else ''
+        if bad:
+            text += ('. ' if text else '') + '%s cannot use separate heads, and %s no head: %s' % (who, 'this costume has' if len(bad) == 1 else 'these costumes have', ', '.join(bad))
+        elif char == G.ALPHA:
+            text += '. Careful: other models on Alpha-152 can crash the game. To get her look, use ALPHA on the normal fighter'
+            bad = names
+        self.say(text, YELLOW if bad else GREEN, 12 if bad else 6)
 
     def draw_view(self, im, box):
         s = self.skin
         s.dark(im, box, .9, (9, 14, 15))
-        if not self.cur:
+        old = bool(self.modal and self.modal['kind'] == 'old')
+        if not self.cur and not old:
             return
         mid = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2 - 10)
         if not self.preview.available():
             text = 'No preview: doa4pc.exe is missing'
+        elif old:
+            c = self.modal.get('shown')
+            got = self.old['made'].get(c.key) if c else ''
+            text = got if got and isinstance(got, str) else 'Loading...'
         else:
             f = self.lib.files(self.section(), self.hair_i)
             text = {'mod': '', 'game': 'No preview: this model was not found in your game folder', 'missing': 'The model file (.tpr) is missing from your mods folder'}[f['tpr'][1]] \
@@ -723,7 +932,7 @@ class App(TexTab, MusicTab):
             return
 
         def ok(text):
-            new = self.do(lambda: self.lib.edit(lambda i: i.rename(c.name, text)), 'Renamed to %s')
+            new = self.do(lambda: self.lib.rename(c.name, text), 'Renamed to %s')
             if new:
                 if self.tab == STAGES:
                     self.stage_sel = new
@@ -748,10 +957,12 @@ class App(TexTab, MusicTab):
         on = [a if a == b else '%s/%s' % (a, b) for a, b in self.lib.hair_items(c)]
         same = {self.lib.head_key(h): h for h in on}
         heads = [same.pop(self.lib.head_key(h), h) for h in self.lib.heads(cid, c.get('model'))]
-        heads += [h for h in on if h not in heads]
+        heads = [''] + heads + [h for h in on if h not in heads]        # '': no head
+        cat = self.lib.files(c)['cat'][0]
+        own = bool(cat) and M.own_head(cat)
         self.modal = dict(kind='heads', title='HEADS', name=c.name, on=on, heads=heads, items=[], more=list(more), shown='',
-                          sel=heads.index(on[0]) if on else 0,
-                          lines=(['%s has no head of its own. Choose which heads it can use.' % c.name] if new else []) + [
+                          sel=heads.index(on[0]) if on else 0, own=own,
+                          lines=(['%s came without a head. Choose the heads it can use, or choose No head to leave it without one.' % c.name] if new else []) + [
                               'Choose one or more. Number 1 is the normal one. You switch to the others on the character select screen.'])
         self.heads_rows()
 
@@ -759,16 +970,18 @@ class App(TexTab, MusicTab):
         m = self.modal
 
         def flip(h):
-            if h in m['on']:
+            if not h:
+                m['on'].clear()
+            elif h in m['on']:
                 m['on'].remove(h)
             elif len(m['on']) >= M.HAIR_MAX or len(', '.join(m['on'] + [h])) > M.HAIR_TEXT:
                 self.say('A costume cannot have more heads than this', RED)
             else:
                 m['on'].append(h)
             self.heads_rows()
-        m['items'] = [(self.head_label(h), lambda h=h: flip(h)) for h in m['heads']]
+        m['items'] = [(self.head_label(h) if h else 'No extra head (the costume has its own)' if m['own'] else 'No head', lambda h=h: flip(h)) for h in m['heads']]
         m['items'] += [('Add a head from this PC...', self.import_head),
-                       ('Done: ' + ('%d head%s' % (len(m['on']), 's' * (len(m['on']) > 1)) if m['on'] else 'No separate head'), self.heads_done)]
+                       ('Done: ' + ('%d head%s' % (len(m['on']), 's' * (len(m['on']) > 1)) if m['on'] else 'its own head' if m['own'] else 'no head'), self.heads_done)]
         m['shown'] = m['heads'][m['sel']] if m['sel'] < len(m['heads']) else (m['on'] or [''])[0]
         self.dirty = True
 
@@ -821,12 +1034,17 @@ class App(TexTab, MusicTab):
         if more:
             self.ask_heads(more)
 
+    @staticmethod
+    def only_heads(files):
+        cs, st, _ = M.plan(files)
+        return not cs and not st and any('tpr' in x and 'cat' in x and M.is_head(x['cat']) for x in M.pairs_of(files).values())
+
     def ask_heads(self, names):
         """for costumes that were just installed without a head"""
         s = self.lib.ini.find(names[0])
         if s:
             self.go(COSTUMES)
-            self.char, self.cur = int(s.get('char')), ('sec', s.name)
+            self.char, self.cur, self.game_tab = int(s.get('char')), ('sec', s.name), 0
             self.choose_heads(names[1:], True)
 
     def next_hair(self):
@@ -846,19 +1064,21 @@ class App(TexTab, MusicTab):
             self.do(lambda: self.lib.edit(lambda ini: ini.swap(name, names[i + d])), 'Moved')
 
     def ask_remove(self):
-        c = self.stage() if self.tab == STAGES else self.section()
-        files = self.lib.own_files(c)
-        lines = [c.name, 'This takes it out of doa4lr.ini and deletes its files from the mods folder.']
-        lines.append('Files: ' + ', '.join(files) if files else 'It has no files of its own to delete.')
+        todo = [self.stage()] if self.tab == STAGES else self.tick_sections() or [self.section()]
+        files, names, many = self.lib.own_files(*todo), [c.name for c in todo], len(todo) > 1
+        lines = [('%d costumes: ' % len(names) if many else '') + ', '.join(names)]
+        lines.append('Files that go to the Recycle Bin: ' + ', '.join(files) if files else 'No files are deleted, only the line%s in your mod list.' % ('s' * many))
         self.modal = dict(kind='menu', title='REMOVE', lines=lines,
-                          items=[('Remove it', lambda: self.remove(c.name, files)), ('Keep it', None)], sel=0)
+                          items=[('Remove them' if many else 'Remove it', lambda: self.remove(names, files)), ('Keep them' if many else 'Keep it', None)], sel=0)
         self.dirty = True
 
-    def remove(self, name, files):
-        if self.do(lambda: self.lib.remove(name, files), '%s removed%s' % (name, '. Its files are in the Recycle Bin' if files else '')):
-            self.look_edit.pop(('sec', name), None)
-            self.mat_edit.pop(('sec', name), None)
-            self.stage_sel = None
+    def remove(self, names, files):
+        text = ('%d costumes' % len(names) if len(names) > 1 else names[0]) + ' removed' + ('. The files are in the Recycle Bin' if files else '')
+        if self.do(lambda: self.lib.remove(names, files), text):
+            for name in names:
+                self.look_edit.pop(('sec', name), None)
+                self.mat_edit.pop(('sec', name), None)
+            self.stage_sel, self.ticked = None, ()
 
     # -- another model for a costume
     def ask_replace(self):
@@ -943,21 +1163,15 @@ class App(TexTab, MusicTab):
             self.show_saved((s.name, 'Original files are back: %s. The replaced ones are in the _removed folder' % r))
 
     def add_files(self):
-        names = filedialog.askopenfilenames(title='Costume files', filetypes=[('DOA4 costumes', '*.tpr *.cat *.zip *.7z *.rar *.bin'), ('All', '*.*')])
+        if self.tab == STAGES:
+            title, kinds = 'Choose the stage: its .tpr or s.._dat.bin file, or a .zip / .7z / .rar', ('DOA4 stages', '*.tpr *.bin *.ini *.zip *.7z *.rar')
+        else:
+            title, kinds = 'Choose the costume: its .tpr or .cat file, or a .zip / .7z / .rar', ('DOA4 costumes and stages', '*.tpr *.cat *.bin *.ini *.zip *.7z *.rar')
+        names = filedialog.askopenfilenames(title=title, filetypes=[kinds, ('All', '*.*')])
         if names:
             self.add_paths(names)
 
-    @staticmethod
-    def read_loose(names):
-        loose = {n: Path(n).read_bytes() for n in names if Path(n).suffix.lower() in ('.tpr', '.cat', '.bin')}
-        # the other half of a pair the user clicked only once
-        for n in list(loose):
-            p = Path(n)
-            for ext in ('.tpr', '.cat'):
-                q = p.with_suffix(ext)
-                if p.suffix.lower() in ('.tpr', '.cat') and str(q) not in loose and q.is_file() and q.suffix != p.suffix.lower():
-                    loose[str(q)] = q.read_bytes()
-        return loose
+    read_loose = staticmethod(M.loose_files)
 
     def add_paths(self, names):
         loose = self.read_loose(names)
@@ -968,10 +1182,10 @@ class App(TexTab, MusicTab):
                     sets.append((Path(n).stem, M.read_archive(n)))
                 except Exception as e:
                     self.say('%s: %s' % (Path(n).name, e), RED, 8)
-        done, ask = [], []
+        done, ask, notes = [], [], []
         for title, files in sets:
-            cs, st, _ = M.plan(files)
-            if not cs and not st and any('tpr' in x and 'cat' in x and M.is_head(x['cat']) for x in M.pairs_of(files).values()):
+            cs, st, _ = M.plan(files, title)
+            if self.only_heads(files):
                 got = self.do(lambda: self.lib.import_heads(files))   # only heads: into the folder, HEADS offers them
                 if got and got is not True:
                     self.say('Head added: %s. To use it, choose a costume and press HEADS' % ', '.join(self.head_label(h).split('  ')[0] for h, _ in got), GREEN, 10)
@@ -982,18 +1196,20 @@ class App(TexTab, MusicTab):
             r = self.do(lambda: M.install(self.lib, files, title, None, self.char, ask))
             if r and r is not True:
                 done += r[0]
-                for n in r[1]:
-                    self.say(n, YELLOW, 8)
+                notes += r[1]
         if done:
+            notes += [t[0].upper() + t[1:] for level, n, t in self.lib.check() if n in done and self.lib.is_stage(self.lib.ini.find(n))]
             self.show_added(done)
-            self.say('Added: ' + ', '.join(done))
+            self.say('Added: %s%s' % (', '.join(done), ''.join('. ' + n for n in notes[:2])), YELLOW if notes else GREEN, 12 if notes else 5)
         if ask:
             self.ask_heads(ask)
 
     def show_added(self, names):
         s = self.lib.ini.find(names[0])
-        if s and not self.lib.is_stage(s):
-            self.char, self.cur = int(s.get('char')), ('sec', s.name)
+        if s and self.lib.is_stage(s):
+            self.tab, self.st_page, self.stage_sel = STAGES, 0, s.name
+        elif s:
+            self.char, self.cur, self.game_tab = int(s.get('char')), ('sec', s.name), 0
 
     # -- the editors
     def editor_frame(self, im):
@@ -1004,15 +1220,29 @@ class App(TexTab, MusicTab):
         self.panel(im, box)
         im.paste((32, 48, 72), (801, TOP + 1, 1239, TOP + 36))
         s.text(im, 814, TOP + 7, self.title() + (' *' if self.cur and self.unsaved(self.cur) else ''), 20, YELLOW, width=330)
-        self.btn(im, (1150, TOP + 5, 1232, TOP + 31), 'CHOOSE', self.choose_costume, 'Choose a different costume')
+        self.btn(im, (1150, TOP + 5, 1232, TOP + 31), 'CHOOSE', self.choose_costume, 'Choose a different costume or stage' if self.tab == SPECULAR else 'Choose a different costume')
         return box
 
     def choose_costume(self):
+        if self.cur_stage():
+            return self.choose_stage()
+        self.choose_model()
+
+    def choose_stage(self):
+        keys = [('sec', s.name) for s in self.lib.stages()] + [('stage', c) for c in G.STAGE_NUMBER]
+        items = [('A costume...', self.choose_model)] + [(self.title(k) + ('   (original stage)' if k[0] == 'stage' else ''), lambda k=k: self.select(k)) for k in keys]
+        self.modal = dict(kind='menu', title='STAGE', lines=[], items=items, sel=keys.index(self.cur) + 1 if self.cur in keys else 0)
+        self.dirty = True
+
+    def choose_model(self):
         rows = [r for r in self.costume_rows() if r[0] == 'row']
         items = [('All fighters...' if self.char is not None else 'One fighter...', self.choose_fighter)]
+        if self.tab != ALPHA:
+            items.append(('A stage...', self.choose_stage))
+        first = len(items)
         for _, key, c in rows:
             items.append((key[1] + ('' if c is not None else '   (game costume)'), lambda key=key: self.select(key)))
-        sel = next((i + 1 for i, r in enumerate(rows) if r[1] == self.cur), 0)
+        sel = next((i + first for i, r in enumerate(rows) if r[1] == self.cur), 0)
         who = 'ALL FIGHTERS' if self.char is None else G.CHARS[self.char][0].upper().replace('-', ' ')
         self.modal = dict(kind='menu', title='COSTUME', lines=[who.title()], items=items, sel=sel)
         self.dirty = True
@@ -1047,19 +1277,24 @@ class App(TexTab, MusicTab):
             self.part_i %= len(mats)
             k, base = mats[self.part_i]
             v = self.mats_of().get(k, base[:4])
-            out = [('Part', '%s %d.%d  (%d / %d)' % ('head' if k[0] else 'body', k[1], k[2], self.part_i + 1, len(mats)), None,
+            stage = self.cur_stage()
+            out = [('Part', '%s %d.%d  (%d / %d)' % ('stage' if stage else 'head' if k[0] else 'body', k[1], k[2], self.part_i + 1, len(mats)), None,
                     lambda d: self.set_part(self.part_i + (1 if d > 0 else -1)), None, None)]
             for i, n in enumerate(['Specular red', 'Specular green', 'Specular blue', 'Specular power']):
                 top = 100.0 if i == 3 else 4.0
                 out.append((n, '%.1f' % v[i] if i == 3 else '%.2f' % v[i], (v[i] / top if i == 3 else max(0, v[i] / top) ** .5),
                             lambda d, i=i: self.set_mat(i, v[i] + d * (1 if i == 3 else .01)),
                             lambda f, i=i, top=top: self.set_mat(i, round(f * top) if i == 3 else round(f * f * top, 2)), None))
+            if stage:
+                same = sum(1 for _, b in mats if b[:4] == base[:4])
+                if same > 1:
+                    out.append(('Use for all %d parts with this shine' % same, None, None, None, None, self.same_parts))
             out.append(('Undo the changes to this part', None, None, None, None, self.reset_part))
         real = self.cur and self.cur[0] == 'sec'
         c = self.section()
         if real and (self.tab == SPECULAR or self.lib.is_alpha(c)):
             out.append(('Save', None, None, None, None, self.save_edit))
-        out.append(('Save as new costume', None, None, None, None, self.save_as))
+        out.append(('Save as new stage' if self.cur_stage() else 'Save as new costume', None, None, None, None, self.save_as))
         return out
 
     def draw_editor(self, im, hint):
@@ -1067,7 +1302,8 @@ class App(TexTab, MusicTab):
         box = self.editor_frame(im)
         rows = self.editor_rows()
         if not rows:
-            s.text(im, 814, TOP + 60, 'Loading the model...' if not self.model else 'This model could not be read', 18, DIM)
+            s.text(im, 814, TOP + 60, 'Loading the model...' if not self.model else 'No part of this stage has a shine' if self.model.get('stage') and self.model['paths'][0]
+                   else 'This model could not be read', 18, DIM)
             return
         self.row[self.tab] %= len(rows)
         y = TOP + 46
@@ -1119,14 +1355,15 @@ class App(TexTab, MusicTab):
         n = sum(1 for q in mine if q in self.model['base'])
         s.text(im, 896, y + 2, '%d of %d parts changed' % (n, len(base)), 16, DIM)
         # every part as a small square: changed ones yellow; click = choose
-        cols, x0, y0 = 38, 814, int(y) + 26
+        d = 11 if len(base) <= 304 else 6
+        cols, x0, y0 = 418 // d, 814, int(y) + 26
         for i, (q, _) in enumerate(base):
-            x, yy = x0 + i % cols * 11, y0 + i // cols * 11
-            if yy + 9 > BOTTOM - 4:
+            x, yy = x0 + i % cols * d, y0 + i // cols * d
+            if yy + d - 2 > BOTTOM - 4:
                 break
             col = WHITE if i == self.part_i else YELLOW if q in mine else (96, 112, 150) if q[0] else (84, 98, 102)
-            im.paste(col, (x, yy, x + 9, yy + 9))
-            self.hit((x, yy, x + 11, yy + 11), lambda i=i: self.set_part(i), '%s %d.%d%s' % ('head' if q[0] else 'body', q[1], q[2], '  (changed)' if q in mine else ''), ('dot', i))
+            im.paste(col, (x, yy, x + d - (2 if d > 6 else 1), yy + d - (2 if d > 6 else 1)))
+            self.hit((x, yy, x + d, yy + d), lambda i=i: self.set_part(i), '%s %d.%d%s' % ('stage' if self.model.get('stage') else 'head' if q[0] else 'body', q[1], q[2], '  (changed)' if q in mine else ''), ('dot', i))
 
     def set_look(self, i, value):
         t, a = [list(x) for x in self.look_of()]
@@ -1146,7 +1383,10 @@ class App(TexTab, MusicTab):
 
     def flash(self):
         if self.model and self.model['mats']:
-            self.preview.send('flash %d %d %d' % self.model['mats'][self.part_i][0])
+            k = self.model['mats'][self.part_i][0]
+            if self.model.get('stage'):
+                self.preview.send('aim %d' % k[1])      # it can be anywhere
+            self.preview.send('flash %d %d %d' % k)
 
     def set_mat(self, i, value):
         self.load_model()
@@ -1158,13 +1398,42 @@ class App(TexTab, MusicTab):
         self.mat_edit[self.cur] = mats
         self.dirty = True
 
+    def same_parts(self):
+        """a stage has hundreds of parts: the same change for all that had the same shine"""
+        k, base = self.model['mats'][self.part_i]
+        mats = {a: list(b) for a, b in self.mats_of().items()}
+        now, n = mats.get(k), 0
+        for q, b in self.model['mats']:
+            if b[:4] == base[:4]:
+                n += 1
+                if now:
+                    mats[q] = list(now)
+                else:
+                    mats.pop(q, None)
+        self.mat_edit[self.cur] = mats
+        self.say('%d parts changed' % n)
+
     def reset_part(self):
         mats = {a: list(b) for a, b in self.mats_of().items()}
         mats.pop(self.model['mats'][self.part_i][0], None)
         self.mat_edit[self.cur] = mats
         self.dirty = True
 
+    def save_shine(self, want=None):
+        """a stage's shine goes into its .tpr"""
+        key, s, mats = self.cur, self.section(), self.mats_of()
+        if not mats:
+            return self.say('You have not changed any part yet', RED)
+        path = self.model['paths'][0]
+        r = self.do(lambda: self.lib.save_stage(s, M.set_shine(Path(path).read_bytes(), mats), want))
+        if r:
+            self.mat_edit.pop(key, None)
+            self.model, self.cur = None, ('sec', r[0])
+            self.say(r[1], GREEN, 9)
+
     def save_edit(self):
+        if self.cur_stage():
+            return self.save_shine()
         name = self.cur[1]
         if self.tab == ALPHA:
             t, a = self.look_of()
@@ -1178,6 +1447,9 @@ class App(TexTab, MusicTab):
     def save_as(self):
         key, tab, c = self.cur, self.tab, self.section()
         real = key[0] == 'sec'
+        if self.lib.is_stage(c):
+            return self.ask_text('NEW STAGE', 'Type a name for the new stage. Use letters, numbers, _ and - only',
+                                 self.lib.ini.free_name(key[1].lower() + '_shine'), self.save_shine)
 
         def ok(text):
             a = dict(source=key[1] if real else None, want=text, char=c.get('char'), model=c.get('model'), hair=c.get('hair'))
@@ -1202,57 +1474,166 @@ class App(TexTab, MusicTab):
         return next((x for x in self.lib.stages() if x.name == self.stage_sel), None)
 
     def draw_stages(self, im):
-        s = self.skin
+        s, page = self.skin, self.st_page
         st = self.lib.stages()
         if not self.stage():
             self.stage_sel = st[0].name if st else None
         box = (40, TOP, 784, BOTTOM)
         self.panel(im, box)
-        sel = next((i for i, x in enumerate(st) if x.name == self.stage_sel), None)
+        for k, (label, tip) in enumerate((('MY STAGES', 'The stages you added to the game'),
+                                          ('ORIGINAL STAGES', "The game's own stages: export them, or change their textures and shine"))):
+            self.btn(im, (52 + k * 172, TOP + 8, 214 + k * 172, TOP + 36), label, lambda k=k: self.stage_page(k), tip, on=page == k)
+        cells = list(G.STAGE_NUMBER) if page else st
+        cells = G.SELECTABLE + [x for x in cells if x not in G.SELECTABLE] if page else cells
+        sel = cells.index(self.st_game) if page else next((i for i, x in enumerate(st) if x.name == self.stage_sel), None)
+
+        def pick(c):
+            if page:
+                self.st_game = c
+            else:
+                self.stage_sel = c.name
 
         def draw(r, b):
-            for i in range(r * 4, min(len(st), r * 4 + 4)):
-                c = st[i]
+            for i in range(r * 4, min(len(cells), r * 4 + 4)):
+                c = cells[i]
                 x, y = b[0] + 6 + i % 4 * 181, b[1] + 4
-                hot = self.hit((x, y, x + 174, y + 134), lambda c=c: setattr(self, 'stage_sel', c.name), '', ('stage', c.name))
-                im.paste(s.stage(self.stage_pic(c), 170, 102, not c.off), (x + 2, y + 2))
-                on = c.name == self.stage_sel
+                hot = self.hit((x, y, x + 174, y + 128), lambda c=c: pick(c), '', ('stage', c if page else c.name))
+                im.paste(s.stage(self.game_pic(c), 170, 102) if page else self.stage_image(c, 170, 102), (x + 2, y + 2))
+                on = i == sel
                 if on or hot:
                     for e in range(3):
                             ImageDraw.Draw(im).rectangle((x - e + 1, y - e + 1, x + 172 + e, y + 104 + e), outline=(255, 214, 60) if on else (120, 140, 150))
+                if page:
+                    self.small_name(im, x + 88, y + 107, G.STAGES[c][0], YELLOW if on else WHITE)
+                    continue
                 if c.off:
                     s.text(im, x + 88, y + 40, 'OFF', 24, RED, 'c')
                 elif self.problem(c.name):
                     s.text(im, x + 88, y + 40, 'PROBLEM', 22, RED, 'c')
-                if c.get('tag') == '1':
+                if c.get('select') == '0':
+                    s.text(im, x + 8, y + 82, 'BELOW', 15, GREEN)
+                elif c.get('tag') == '1':
                     s.text(im, x + 166, y + 82, 'TAG', 15, GREEN, 'r')
-                s.text(im, x + 88, y + 110, c.name, 17, YELLOW if on else WHITE, 'c', width=172)
-        self.rows_view(im, 'stages', (44, TOP + 6, 780, BOTTOM - 44), (len(st) + 3) // 4, 136, None if sel is None else sel // 4, draw)
+                self.small_name(im, x + 88, y + 107, c.get('name') or c.name, YELLOW if on else WHITE)
+        self.rows_view(im, 'stages', (44, TOP + 42, 780, BOTTOM - 26), (len(cells) + 3) // 4, 130, None if sel is None else sel // 4, draw)
+        if page:
+            self.btn(im, (636, TOP + 8, 772, TOP + 36), 'EXPORT ALL', lambda: self.export_stages(cells), 'Copy the files of all original stages to a folder')
+            return self.draw_original(im)
         if not st:
             s.text(im, 412, 300, 'You have not added any stages yet', 22, DIM, 'c')
-        self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'ADD STAGE...', self.add_stage, 'Add a stage that is hidden in the game')
-        self.btn(im, (202, BOTTOM - 36, 342, BOTTOM - 8), 'FROM FILES...', self.add_files, 'Add a stage from this PC: its .tpr and s.._dat.bin files, or a .zip / .7z / .rar')
+        self.btn(im, (518, TOP + 8, 636, TOP + 36), 'IMPORT', self.add_files, 'Add a stage from this PC: its .tpr or s.._dat.bin file, or a .zip / .7z / .rar')
+        self.btn(im, (646, TOP + 8, 772, TOP + 36), 'HIDDEN', self.add_stage, 'Add a stage that is on the game disc but cannot be picked in the game')
         box = (800, TOP, 1240, BOTTOM)
         self.panel(im, box)
         c = self.stage()
         if not c:
             return
         code = c.get('stage', '').upper()
-        im.paste(s.stage(self.stage_pic(c), 420, 226, not c.off), (810, TOP + 10))
+        im.paste(self.stage_image(c, 420, 226), (810, TOP + 10))
         y = TOP + 244
         s.text(im, 814, y, c.name, 22, YELLOW, width=412)
-        s.text(im, 814, y + 28, G.STAGES.get(code, ('New stage ' + code,))[0], 18, WHITE, width=412)
+        own = self.lib.is_own_stage(c)
+        s.text(im, 814, y + 28, (c.get('name') or 'New stage without a name') if own else c.get('name') or G.STAGES.get(code, ('New stage ' + code,))[0], 18, WHITE, width=412)
         bad = self.problem(c.name)
         info = []
         for k, v, _ in c.keys:
             if k in ('picture', 'variant', 'story', 'tpr'):
                 info.append('%s %s' % (k, v))
+        if own:
+            info = ['Reached by falling from another stage'] if c.get('select') == '0' else []
+            if c.get('below'):
+                info.append('Stage below: %s' % c.get('below'))
+            try:
+                v = c.get('collision').split()
+                info.append('floor %d triangles, %d walls' % (int(v[2], 0), int(v[3], 0)))
+            except (AttributeError, IndexError, ValueError):
+                info.append('endless flat floor')
         many = {k: len(c.all(k)) for k in ('count', 'grid', 'fence', 'move', 'debris') if c.all(k)}
         info += ['%d %s lines' % (n, k) for k, n in many.items()]
-        s.text(im, 814, y + 52, bad or ', '.join(info), 16, RED if bad else DIM, width=412)
+        self.small_lines(im, y + 51, bad or ', '.join(info), RED if bad else DIM)
         for i, (label, fn, tip, ok) in enumerate(self.stage_actions()):
-            x, yy = 814 + i % 4 * 104, y + 84 + i // 4 * 36
-            self.btn(im, (x, yy, x + 98, yy + 29), label.upper(), fn, tip, enabled=ok)
+            x, yy = 814 + i % 4 * 104, y + 92 + i // 4 * 36
+            self.btn(im, (x, yy, x + 98, yy + 29), label.upper(), fn, tip, enabled=ok, size=13 if len(label) > 8 else 16)
+
+    def small_lines(self, im, y, text, color):
+        for k, line in enumerate(self.skin.wrap(text, 15, 412, 2)):
+            self.skin.text(im, 814, y + k * 18, line, 15, color, width=416)
+
+    def small_name(self, im, x, y, text, color):
+        """under a stage's picture: a long name gets smaller letters"""
+        size = 17
+        while size > 11 and self.skin.width(text, size) > 174:
+            size -= 1
+        self.skin.text(im, x, y + (17 - size) // 2, text, size, color, 'c', width=176)
+
+    def stage_page(self, k):
+        self.st_page, self.scroll['stages'], self.dirty = k, 0, True
+
+    @staticmethod
+    def game_pic(code):
+        return G.STAGES[code][1] or G.STAGES[G.STAGE_PICTURE[code]][1]
+
+    def draw_original(self, im):
+        s, code = self.skin, self.st_game
+        self.panel(im, (800, TOP, 1240, BOTTOM))
+        im.paste(s.stage(self.game_pic(code), 420, 226), (810, TOP + 10))
+        y = TOP + 244
+        s.text(im, 814, y, G.STAGES[code][0], 22, YELLOW, width=412)
+        s.text(im, 814, y + 28, 'stage_%s.tpr   s%s_dat.bin' % (code, code), 18, WHITE, width=412)
+        n = [x.name for x in self.lib.stages() if x.get('stage', '').upper() == code]
+        self.small_lines(im, y + 51, 'You have added: ' + ', '.join(n) if n else 'The game itself is never changed. Your version is saved as a new stage', DIM)
+        for i, (label, fn, tip, ok) in enumerate(self.stage_actions()):
+            self.btn(im, (814 + i * 138, y + 92, 946 + i * 138, y + 121), label.upper(), fn, tip, enabled=ok)
+
+    def edit_stage(self, tab):
+        key = ('stage', self.st_game) if self.st_page else ('sec', self.stage_sel)
+        if not self.lib.files(self.section(key))['tpr'][0]:
+            return self.say('Its model was not found. The original stages are read from stg.afs in your game folder' if self.st_page or not self.stage().get('tpr')
+                            else 'Its .tpr file is missing from your mods folder', RED, 8)
+        self.select(key)
+        self.go(tab)
+
+    def stage_tools(self):
+        return [('Textures', lambda: self.edit_stage(TEXTURES), 'Recolor or paint the textures of this stage', True),
+                ('Specular', lambda: self.edit_stage(SPECULAR), 'Change how shiny the parts of this stage are, and the color of the shine', True),
+                ('Export', self.export_stage, 'Copy the stage files to a folder, so you can open them in Blender', True)]
+
+    def export_stage(self):
+        if self.st_page:
+            return self.export_stages([self.st_game])
+        c = self.stage()
+        files = [p for p, _ in self.lib.files(c).values() if p]
+        if len(files) < 2:
+            return self.say('Its files were not found', RED)
+        d = filedialog.askdirectory(title='Choose a folder for the stage')
+        if d:
+            to = Path(d) / c.name
+            self.later(lambda: afs.copy(files, to), lambda r, e: self.exported(r, e, to))
+
+    def export_stages(self, codes):
+        d = filedialog.askdirectory(title='Choose a folder for the stage%s' % ('' if len(codes) == 1 else 's. All of them need about 600 MB'))
+        if not d:
+            return
+        self.say('Exporting %s...' % (G.STAGES[codes[0]][0] if len(codes) == 1 else '%d stages' % len(codes)), WHITE, 600)
+
+        def job():
+            done, kept = 0, []
+            for c in codes:
+                files = [self.lib.game_stage(c), self.lib.game_stage(c, True)]
+                if not all(files):
+                    raise ValueError('%s was not found. The original stages are read from stg.afs in your game folder' % G.STAGES[c][0])
+                n, k = afs.copy(files, Path(d) / ('stage_' + c))
+                done, kept = done + n, kept + k
+            return done, kept
+        self.later(job, lambda r, e: self.exported(r, e, d))
+
+    def stage_image(self, c, w, h):
+        """the picture of the stage select: a new stage has its own"""
+        card = self.lib.card(c)
+        if not card:
+            return self.skin.stage(self.stage_pic(c), w, h, not c.off)
+        im = Image.fromarray(card[0][..., :3].copy()).resize((w, h), Image.LANCZOS)
+        return Image.blend(im.convert('L').convert('RGB'), Image.new('RGB', im.size), .55) if c.off else im
 
     def stage_pic(self, c):
         for k in ('picture', 'stage'):
@@ -1261,28 +1642,94 @@ class App(TexTab, MusicTab):
                 return v[1]
 
     def stage_actions(self):
+        if self.st_page:
+            return self.stage_tools()
         c = self.stage()
         if not c:
             return []
         names = [x.name for x in self.lib.stages()]
         i = names.index(c.name)
+        if self.lib.is_own_stage(c):
+            return [('Turn on' if c.off else 'Turn off', self.toggle, 'Hide this stage in the game, or show it again. Nothing is deleted', True),
+                    ('Name', self.stage_name, 'Change the name that the stage select screen shows', True),
+                    ('Picture', self.stage_picture, 'Choose a picture from this PC for the stage select screen', True),
+                    ('Tag: %s' % ('yes' if c.get('tag') == '1' else 'no'), self.stage_tag, 'Choose if you can also pick it in tag and team battles', c.get('select') != '0'),
+                    ('Below', self.stage_below, 'Choose the stage where fighters land when they fall from this one', True),
+                    ('Remove', self.ask_remove, 'Remove this stage and move its files to the Recycle Bin', True),
+                    ('Move Up', lambda: self.move(-1), 'Show this stage earlier in the stage list of the game', i > 0),
+                    ('Move Down', lambda: self.move(1), 'Show this stage later in the stage list of the game', i < len(names) - 1)] + self.stage_tools()
         return [('Turn on' if c.off else 'Turn off', self.toggle, 'Hide this stage in the game, or show it again. Nothing is deleted', True),
-                ('Picture', self.choose_picture, 'Choose which picture and name the stage select screen shows for it', True),
+                ('Name', self.stage_name, 'Change the name that the stage select screen shows. The game needs doa4mods 1.12 or newer for this', True),
+                ('Picture', self.choose_picture, "Use a picture from this PC, or one of the game's own, for the stage select screen", True),
                 ('Tag: %s' % ('yes' if c.get('tag') == '1' else 'no'), self.stage_tag, 'Choose if you can also pick it in tag and team battles', True),
-                ('Remove', self.ask_remove, 'Remove it from doa4lr.ini and delete its files from the mods folder', True), ('Rename', self.rename, 'Change the name used in your mod list. The game does not show this name', True),
-                ('Earlier', lambda: self.move(-1), 'Move it to the left on the stage select screen', i > 0),
-                ('Later', lambda: self.move(1), 'Move it to the right on the stage select screen', i < len(names) - 1)]
+                ('Remove', self.ask_remove, 'Remove this stage and move its files to the Recycle Bin', True), ('List name', self.rename, 'Change the name used in doa4lr.ini. The game does not show this name', True),
+                ('Move Up', lambda: self.move(-1), 'Show this stage earlier in the stage list of the game', i > 0),
+                ('Move Down', lambda: self.move(1), 'Show this stage later in the stage list of the game', i < len(names) - 1)] + self.stage_tools()
 
     def stage_tag(self):
         c = self.stage()
         self.do(lambda: self.lib.edit(lambda i: i.set(c.name, 'tag', '0' if c.get('tag') == '1' else '1')))
 
+    def card_base(self, c):
+        """a first own name keeps the picture of the game that the stage has now"""
+        return None if self.lib.is_own_stage(c) or self.lib.card(c) else self.skin.stage(self.stage_pic(c), 160, 96)
+
+    def game_name(self, c):
+        """the name the game shows for a stage without its own"""
+        for k in ('picture', 'stage'):
+            code = (c.get(k) or '').upper()
+            if code in G.SELECTABLE:
+                return G.STAGES[code][0]
+        return G.STAGES.get(c.get('stage', '').upper(), (c.name.replace('_', ' '),))[0]
+
+    def stage_name(self):
+        c = self.stage()
+        self.ask_text('STAGE NAME', 'Type the name for the stage select screen. The game shows it in capital letters',
+                      c.get('name') or (c.name.replace('_', ' ') if self.lib.is_own_stage(c) else self.game_name(c)),
+                      lambda t: self.do(lambda: self.lib.set_card(c, name=t, picture=self.card_base(c)), 'The name is %s now'), True)
+
+    def stage_picture(self):
+        c = self.stage()
+        n = filedialog.askopenfilename(title='Choose a picture. The game shows it small, 160 x 96, so a wide picture is best',
+                                       filetypes=[('Pictures', '*.png *.jpg *.jpeg *.bmp'), ('All', '*.*')])
+        if n:
+            name = c.get('name') or (None if self.lib.is_own_stage(c) else self.game_name(c))
+            self.do(lambda: self.lib.set_card(c, name=name, picture=n) and None, 'Picture saved')
+
+    def stage_below(self):
+        c, now = self.stage(), (self.stage().get('below') or '').lower()
+        rest = [x for x in self.lib.stages() if self.lib.is_own_stage(x) and x.name != c.name]
+
+        def pick(x):
+            def go(ini):
+                ini.set(c.name, 'below', x.name if x else '')
+                if x and not c.get('fall'):
+                    ini.set(c.name, 'fall', '0 -32 26 0')
+            self.do(lambda: self.lib.edit(go), 'Saved')
+        self.modal = dict(kind='menu', title='STAGE BELOW', lines=['Where do fighters land when they are knocked over the edge?', 'Only new stages with their own files can be used.'],
+                          items=[('None: nobody can fall', lambda: pick(None))] + [(x.get('name') or x.name, lambda x=x: pick(x)) for x in rest],
+                          sel=next((i + 1 for i, x in enumerate(rest) if x.name.lower() == now), 0))
+        self.dirty = True
+
     def choose_picture(self):
         c = self.stage()
         now = (c.get('picture') or '').upper()
-        self.modal = dict(kind='menu', title='PICTURE', lines=[], items=[
-            (G.STAGES[k][0], lambda k=k: self.do(lambda: self.lib.edit(lambda i: i.set(c.name, 'picture', k)), 'Picture saved')) for k in G.SELECTABLE],
-            sel=G.SELECTABLE.index(now) if now in G.SELECTABLE else 0)
+
+        def pick(k):
+            def go():
+                self.lib.edit(lambda i: i.set(c.name, 'picture', k))
+                if c.get('name'):           # its own name stays, on the picture of the game
+                    self.lib.set_card(c, picture=self.skin.stage(G.STAGES[k][1], 160, 96))
+                elif c.get('card'):
+                    self.lib.drop_card(c)
+            self.do(go, 'Picture saved')
+        items = [('A picture from this PC...', self.stage_picture)]
+        if c.get('card') or c.get('name'):
+            items.append(("Back to the game's name and picture", lambda: self.do(lambda: self.lib.drop_card(c), "The game's name and picture are back")))
+        first = len(items)
+        items += [(G.STAGES[k][0], lambda k=k: pick(k)) for k in G.SELECTABLE]
+        self.modal = dict(kind='menu', title='PICTURE', lines=[], items=items,
+                          sel=first + G.SELECTABLE.index(now) if now in G.SELECTABLE and not c.get('card') else 0)
         self.dirty = True
 
     def add_stage(self):
@@ -1467,11 +1914,15 @@ class App(TexTab, MusicTab):
             ask = []
 
             def put():
+                if self.only_heads(files):
+                    return self.lib.import_heads(files)
                 if left:    # a new version: the old one goes first
                     self.gb_take_out(rec, left)
                 return M.install(self.lib, files, m['name'], dict(id=m['id'], file=f['id'], file_added=f['added'], name=m['name'], url=m['url']), ask=ask)
             r = self.do(put)
-            if r and r is not True:
+            if r and r is not True and self.only_heads(files):
+                self.say('Head added: %s. To use it, choose a costume and press HEADS' % ', '.join(self.head_label(h).split('  ')[0] for h, _ in r), GREEN, 10)
+            elif r and r is not True:
                 self.show_added(r[0])
                 self.say('%s installed: %s' % (m['name'], ', '.join(r[0])) + ('   (%s)' % r[1][0] if r[1] else ''), GREEN, 10)
                 if ask and not self.modal:
@@ -1553,7 +2004,7 @@ class App(TexTab, MusicTab):
     # -- OPTIONS
     def option(self, key):
         s = self.lib.ini.find('options')
-        return (s.get(key) if s else None) or {'costume_rows': '6', 'versus_music': 'playlist'}.get(key, '0')
+        return (s.get(key) if s else None) or {'costume_rows': '10', 'costume_tabs': '1', 'versus_music': 'playlist'}.get(key, '0')
 
     def change_option(self, key, values, d=1):
         now = self.option(key).lower()
@@ -1604,24 +2055,24 @@ class App(TexTab, MusicTab):
         y = TOP + 10
         for i, (label, value, tip, change) in enumerate(rows):
             if i == len(G.OPTIONS):
-                y += 12
-            b = (46, y, 694, y + 35)
+                y += 10
+            b = (46, y, 694, y + 29)
             hot = self.hit(b, lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(1)), tip, ('opt', i))
             on = i == self.row[OPTIONS]
             if on or hot:
                 s.glow(im, b, (40, 96, 190) if on else (60, 70, 76))
             if on:
                 self.tip = self.tip or tip
-            s.text(im, 62, y + 8, label, 20, YELLOW if on else WHITE)
+            s.text(im, 62, y + 5, label, 20, YELLOW if on else WHITE)
             if i < len(G.OPTIONS):
-                s.text(im, 600, y + 8, value, 20, YELLOW if on else GREEN if value == 'On' else WHITE, 'c')
-                s.put(im, s.arrow('left', 20), 530, y + 8)
-                s.put(im, s.arrow('right', 20), 652, y + 8)
-                self.hit((524, y, 556, y + 36), lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(-1)), tip, ('optl', i))
+                s.text(im, 600, y + 5, value, 20, YELLOW if on else GREEN if value == 'On' else WHITE, 'c')
+                s.put(im, s.arrow('left', 20), 530, y + 5)
+                s.put(im, s.arrow('right', 20), 652, y + 5)
+                self.hit((524, y, 556, y + 30), lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(-1)), tip, ('optl', i))
             else:
                 t = value if s.width(value, 16) < 440 else '..' + value[-1 * max(1, int(len(value) * 420 / s.width(value, 16))):]
-                s.text(im, 680, y + 10, t, 16, DIM, 'r')
-            y += 36
+                s.text(im, 680, y + 7, t, 16, DIM, 'r')
+            y += 30
         self.btn(im, (52, BOTTOM - 72, 342, BOTTOM - 44), 'EXPORT MODELS FROM .AFS...', self.export_afs, "Copy models out of the game's .afs files (chrone.afs, stg.afs ...), so you can open them in Blender")
         self.btn(im, (352, BOTTOM - 72, 682, BOTTOM - 44), 'UPDATES...', self.up_open, 'See what changed in each version, and get the newest one')
         self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'UNDO', self.undo, 'Undo the last change to your mod list', enabled=bool(self.lib.undo))
@@ -1729,8 +2180,9 @@ class App(TexTab, MusicTab):
 
     # ------------------------------------------------------------ boxes over the page
 
-    def ask_text(self, title, line, text, ok):
-        self.modal = dict(kind='text', title=title, lines=[line], text=text, ok=ok, fresh=True, items=[], sel=0)
+    def ask_text(self, title, line, text, ok, accents=False):
+        self.modal = dict(kind='text', title=title, lines=[line], text=text, ok=ok, items=[], sel=0, accents=accents)
+        self.modal.update({'from': 0, 'at': len(text)})     # all of it is selected: typing replaces it
         self.dirty = True
 
     # -- new versions of this program
@@ -1826,9 +2278,10 @@ class App(TexTab, MusicTab):
         s.dark(im, (x0, y0, x1, y1), .95, (8, 16, 22), (130, 150, 158))
         im.paste((32, 48, 72), (x0 + 1, y0 + 1, x1 - 1, y0 + 42))
         s.put(im, s.chrome('UPDATES', 'small', 28), x0 + 14, y0 + 8)
+        self.way_out(im, (x0, y0, x1, y1), self.up_close)
         new = info and info['new']
         if info and not u['error']:
-            s.text(im, x1 - 20, y0 + 12, 'Version %s is out. You have %s' % (info['version'], updater.VERSION) if new else 'You have the newest version (%s)' % updater.VERSION, 19, YELLOW if new else GREEN, 'r')
+            s.text(im, x1 - 52, y0 + 12, 'Version %s is out. You have %s' % (info['version'], updater.VERSION) if new else 'You have the newest version (%s)' % updater.VERSION, 19, YELLOW if new else GREEN, 'r')
         if u['state'] == 'get':
             s.text(im, 640, 280, 'Installing...' if u['part'] >= 1 else 'Downloading version %s...' % info['version'], 24, WHITE, 'c')
             im.paste((30, 40, 44), (340, 330, 940, 346))
@@ -1868,29 +2321,51 @@ class App(TexTab, MusicTab):
         self.conf['update_check'], self.dirty = not self.conf.get('update_check', True), True
         self.save_conf()
 
+    def way_out(self, im, box, close):
+        """a popup closes with the X in its corner, or with a click anywhere outside of it"""
+        x0, y0, x1, y1 = box
+        m = self.modal
+        m.setdefault('since', time.time())
+        b = (x1 - 40, y0 + 2, x1 - 2, y0 + 41)
+        c = ((255, 255, 255) if self.hit(b, close, 'Close', ('x',)) else (150, 168, 178))
+        big = Image.new('L', (64, 64))
+        for q in ((10, 10, 54, 54), (54, 10, 10, 54)):
+            ImageDraw.Draw(big).line(q, 255, 9)
+        im.paste(c, (x1 - 29, y0 + 13), big.resize((16, 16), Image.LANCZOS))
+
+        def out():
+            if time.time() - m['since'] > .5:       # not the second half of the double click that opened it
+                self.shut = time.time()
+                close()
+        around = [(0, 0, W, H)]
+        if m['kind'] in ('heads', 'old'):           # the model beside the list can still be turned
+            a = SMALL_VIEW
+            around = [(0, 0, a[0], H), (a[0], 0, W, a[1]), (a[0], a[3], W, H), (a[2], a[1], W, a[3])]
+        if self.up['state'] == 'get' and m['kind'] == 'news':
+            around = []                             # a download is only stopped with X or Cancel
+        self.hits[:0] = [(r, out, '', ('out', i)) for i, r in enumerate(around)] + [(box, lambda: None, '', ('in',))]
+
     def draw_modal(self, im):
         if self.modal['kind'] == 'news':
             return self.draw_news(im)
         s, m = self.skin, self.modal
-        w = 720 if m['kind'] != 'heads' else 700
+        side = m['kind'] in ('heads', 'old')     # the model is beside it
+        w = 700 if side else 720
         lines = [x for t in m['lines'] for x in s.wrap(t, 18, w - 60, 4)]
         n = min(len(m['items']), 11)
         h = 64 + 24 * len(lines) + (34 * n + 16 if n else 64)
-        x0, y0 = (W - w) // 2 if m['kind'] != 'heads' else 60, (H - h) // 2 - 10
+        x0, y0 = 60 if side else (W - w) // 2, (H - h) // 2 - 10
         s.dark(im, (x0, y0, x0 + w, y0 + h), .93, (8, 16, 22), (130, 150, 158))
         im.paste((32, 48, 72), (x0 + 1, y0 + 1, x0 + w - 1, y0 + 42))
         s.put(im, s.chrome(m['title'], 'small', 28), x0 + 14, y0 + 8)
+        if not m.get('must'):
+            self.way_out(im, (x0, y0, x0 + w, y0 + h), self.back)
         y = y0 + 52
         for t in lines:
             s.text(im, x0 + 28, y, t, 18, DIM)
             y += 24
         if m['kind'] == 'text':
-            im.paste((20, 30, 40), (x0 + 28, y + 8, x0 + w - 28, y + 46))
-            if m['fresh']:
-                im.paste((40, 96, 190), (x0 + 36, y + 12, x0 + 44 + s.width(m['text'], 22), y + 42))
-            e = s.text(im, x0 + 40, y + 16, m['text'], 22, WHITE)
-            if not m['fresh']:
-                im.paste(YELLOW, (x0 + 43 + e, y + 14, x0 + 45 + e, y + 40))
+            self.draw_field(im, (x0 + 28, y + 8, x0 + w - 28, y + 46))
             return
 
         def draw(i, b):
@@ -1900,21 +2375,22 @@ class App(TexTab, MusicTab):
             x = b[0] + 18
             if m['kind'] == 'heads' and i < len(m['heads']):    # its place in the costume's list, empty: not in it
                 h = m['heads'][i]
-                n = m['on'].index(h) + 1 if h in m['on'] else 0
+                n = m['on'].index(h) + 1 if h in m['on'] else int(not h and not m['on'])
                 im.paste((110, 128, 136), (x, b[1] + 6, x + 22, b[1] + 28))
                 im.paste((40, 150, 60) if n else (14, 22, 28), (x + 2, b[1] + 8, x + 20, b[1] + 26))
-                if n:
+                if n and h:
                     s.text(im, x + 11, b[1] + 8, str(n), 17, WHITE, 'c')
+                x += 36
+            if m['kind'] == 'old' and i < len(m['costumes']):
+                im.paste((110, 128, 136), (x, b[1] + 6, x + 22, b[1] + 28))
+                im.paste((40, 150, 60) if m['costumes'][i].key in self.old['on'] else (14, 22, 28), (x + 2, b[1] + 8, x + 20, b[1] + 26))
                 x += 36
             s.text(im, x, b[1] + 6, m['items'][i][0], 20, YELLOW if i == m['sel'] else WHITE, width=b[2] - x - 12)
         self.rows_view(im, 'modal', (x0 + 10, y + 4, x0 + w - 10, y + 4 + 34 * n), len(m['items']), 34, m['sel'], draw)
-        if not m.get('must') and m['kind'] != 'heads':
-            self.hits.insert(0, ((0, 0, x0, H), self.back, '', 'out1'))
-            self.hits.insert(0, ((x0 + w, 0, W, H), self.back, '', 'out2'))
 
     def modal_pick(self, i):
         fn = self.modal['items'][i][1]
-        if self.modal['kind'] == 'heads':
+        if self.modal['kind'] in ('heads', 'old'):
             self.modal['sel'], self.dirty = i, True
             return fn()    # it closes itself
         self.modal, self.dirty = None, True
@@ -1923,24 +2399,107 @@ class App(TexTab, MusicTab):
         if fn:
             fn()
 
-    def modal_key(self, k, ch):
+    def draw_field(self, im, box):
+        """the text being typed, with its cursor and what is selected"""
+        s, m = self.skin, self.modal
+        x0, y0, x1, y1 = box
+        im.paste((20, 30, 40), box)
+        room, wide = x1 - x0 - 24, [s.width(m['text'][:i], 22) if i else 0 for i in range(len(m['text']) + 1)]
+        at, a, b = wide[m['at']], *sorted((wide[m['at']], wide[m['from']]))
+        off = max(0, min(m.get('off', 0), at, wide[-1] - room))         # a long text slides along with the cursor
+        off = m['off'] = max(off, at - room)
+        part = im.crop((x0 + 4, y0, x1 - 4, y1))
+        if a != b:
+            part.paste((40, 96, 190), (int(6 + a - off), 4, int(10 + b - off), y1 - y0 - 4))
+        s.text(part, 8 - off, 8, m['text'], 22, WHITE)
+        c = int(at - off) + (9 if m['at'] == len(m['text']) else 7)       # between two letters, not on the next one
+        part.paste(YELLOW, (c, 6, c + 2, y1 - y0 - 6))
+        im.paste(part, (x0 + 4, y0))
+        m['field'], m['box'] = (x0 + 12 - off, wide), tuple(int(v) for v in box)
+        self.hits.append((box, self.text_click, '', ('field',)))
+
+    def text_place(self, x):
+        left, wide = self.modal['field']
+        return min(range(len(wide)), key=lambda i: abs(left + wide[i] - x))
+
+    def text_click(self):
+        self.modal['at'] = self.modal['from'] = self.text_place(self.at_down[0])
+        self.drag = 'text'
+
+    def text_word(self):
+        """a double click selects the word"""
+        m = self.modal
+        a = b = m['at']
+        while a and m['text'][a - 1].isalnum():
+            a -= 1
+        while b < len(m['text']) and m['text'][b].isalnum():
+            b += 1
+        m['from'], m['at'], self.drag, self.field_dirty = a, b, None, True
+
+    def edit_text(self, k, new, shift, ctrl):
+        """one key in the text window. new: what it types"""
+        m = self.modal
+        s, at = m['text'], m['at']
+        a, b = sorted((at, m['from']))
+        low = k.lower()
+        if ctrl and low == 'a':
+            m['from'], m['at'] = 0, len(s)
+        elif ctrl and low in ('c', 'x', 'insert'):
+            if a == b:
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(s[a:b])
+            if low == 'x':
+                m['text'] = s[:a] + s[b:]
+                m['at'] = m['from'] = a
+        elif k in ('Left', 'Right', 'Home', 'End', 'Up', 'Down'):
+            step = -1 if k == 'Left' else 1
+            if k in ('Home', 'Up'):
+                to = 0
+            elif k in ('End', 'Down'):
+                to = len(s)
+            elif a != b and not shift and not ctrl:
+                to = a if k == 'Left' else b            # out of the selection, at that side of it
+            else:
+                to = max(0, min(len(s), at + step))
+                if ctrl:                                # to the next word
+                    def inside(i):
+                        return 0 < i < len(s) and not (s[i].isalnum() and not s[i - 1].isalnum())
+                    while inside(to):
+                        to += step
+            m['at'] = to
+            if not shift:
+                m['from'] = to
+        elif k in ('BackSpace', 'Delete'):
+            if a == b:
+                a, b = (max(0, a - 1), b) if k == 'BackSpace' else (a, min(len(s), b + 1))
+            m['text'] = s[:a] + s[b:]
+            m['at'] = m['from'] = a
+        elif new:
+            new = new[:max(0, 40 - len(s) + b - a)]
+            if new:
+                m['text'] = s[:a] + new + s[b:]
+                m['at'] = m['from'] = a + len(new)
+
+    def modal_key(self, k, ch, shift=False, ctrl=False):
         m = self.modal
         if m['kind'] == 'text':
-            if k in ('Return', 'A'):
+            most = 255 if m.get('accents') else 126
+
+            def fits(c):
+                return 32 <= ord(c) < 127 or 192 <= ord(c) <= most
+            typed = bool(ch) and k != 'paste' and len(ch) == 1 and ch.isprintable()     # a capital A or B is a letter here, not a button
+            if k in ('Return', 'KP_Enter') or k == 'A' and not typed and not ctrl:
                 text = m['text'].strip()
                 if text:
                     self.modal = None
                     m['ok'](text)
-            elif k in ('Escape', 'B'):
+            elif k == 'Escape' or k == 'B' and not typed and not ctrl:
                 self.modal = None
-            elif k == 'BackSpace':
-                m['text'] = '' if m['fresh'] else m['text'][:-1]
-            elif k == 'paste':
-                m['text'] = (('' if m['fresh'] else m['text']) + ''.join(c for c in ch if 32 <= ord(c) < 127))[:40]
-            elif ch and len(ch) == 1 and 32 <= ord(ch) < 127 and len(m['text']) < 40:
-                m['text'] = ('' if m['fresh'] else m['text']) + ch
-            if k not in ('Shift_L', 'Shift_R', 'Control_L', 'Control_R'):
-                m['fresh'] = False
+            else:
+                self.edit_text(k, ''.join(c for c in ch if fits(c)) if typed or k == 'paste' else '', shift, ctrl)
+                self.field_dirty = True
+                return
         elif m['kind'] == 'news':
             new = self.up['info'] and self.up['info']['new']
             if k in ('Up', 'Down', 'Prior', 'Next'):
@@ -1956,10 +2515,17 @@ class App(TexTab, MusicTab):
                 max(0, min(len(m['items']) - 1, m['sel'] + (10 if k == 'Next' else -10)))
             if m['kind'] == 'heads':
                 self.heads_rows()
+            elif m['kind'] == 'old':
+                self.old_rows()
         elif k in ('Return', 'A', 'space'):
             self.modal_pick(m['sel'])
         elif m['kind'] == 'heads' and k in ('f', 'F', 'X'):
             self.heads_done()
+        elif m['kind'] == 'old' and k in ('f', 'F', 'X'):
+            self.old_import()
+        elif m['kind'] == 'old' and k in ('h', 'H'):
+            self.old['hair'] += 1
+            self.old_rows()
         elif k in ('Escape', 'B'):
             self.back()
         self.dirty = True
@@ -1967,6 +2533,8 @@ class App(TexTab, MusicTab):
     def back(self):
         if self.modal and self.modal['kind'] == 'heads':
             return self.heads_next()
+        if self.modal and self.modal['kind'] == 'old':
+            return self.old_back()
         if self.modal and not self.modal.get('must'):
             self.modal, self.dirty = None, True
             self.scroll.pop(('modal', 'sel'), None)
@@ -1993,14 +2561,19 @@ class App(TexTab, MusicTab):
         h = self.find(*self.at(e))
         name = h[3] if h else None
         if name != self.hover:
-            self.hover, self.dirty = name, True
+            plain = [n is None or n[0] in ('in', 'out', 'field') for n in (name, self.hover)]     # nothing lights up there
+            self.hover, self.dirty = name, self.dirty or not (self.modal and all(plain))
             self.canvas.configure(cursor='hand2' if h else '')
+
+    shut = 0
 
     def on_down(self, e):
         self.canvas.focus_set()
+        if time.time() - self.shut < .35:           # the second half of a double click that closed a popup
+            return
         x, y = self.at(e)
         h = self.find(x, y)
-        self.mouse = (e.x, e.y)
+        self.mouse, self.at_down = (e.x, e.y), (x, y)
         if h and isinstance(h[1], tuple):
             self.drag = h[1]
             self.row[self.tab] = h[1][1]
@@ -2008,7 +2581,10 @@ class App(TexTab, MusicTab):
         elif h:
             self.toast = None
             h[1]()
-            self.dirty = True
+            if h[3] == ('field',):
+                self.field_dirty = True
+            else:
+                self.dirty = True
         elif self.in_canvas(x, y):
             self.drag = self.tx_down(x, y)
         elif self.in_view(x, y):
@@ -2025,6 +2601,10 @@ class App(TexTab, MusicTab):
     def on_drag(self, e):
         if isinstance(self.drag, tuple):
             self.slide(self.at(e)[0])
+        elif self.drag == 'text' and self.modal and self.modal['kind'] == 'text':
+            to = self.text_place(self.at(e)[0])
+            self.field_dirty |= to != self.modal['at']
+            self.modal['at'] = to
         elif self.drag in ('tx-paint', 'tx-select'):
             self.tx_move(*self.at(e))
         elif self.drag == 'turn':
@@ -2053,6 +2633,8 @@ class App(TexTab, MusicTab):
             self.face_body()
         else:
             self.on_down(e)
+            if self.drag == 'text' and self.modal and self.modal['kind'] == 'text':
+                self.text_word()
 
     face = 0
 
@@ -2083,12 +2665,14 @@ class App(TexTab, MusicTab):
     def on_key(self, e):
         if time.time() < self.deaf:
             return
-        ctrl = e.state & 4
-        if ctrl and e.keysym.lower() == 'v' and self.modal and self.modal['kind'] == 'text':
+        ctrl, shift = e.state & 4 and not e.state & 0x20000, bool(e.state & 1)       # both together: AltGr, which types
+        if (ctrl and e.keysym.lower() == 'v' or shift and e.keysym == 'Insert') and self.modal and self.modal['kind'] == 'text':
             try:
                 return self.modal_key('paste', self.root.clipboard_get())
             except tk.TclError:
                 return
+        if self.modal and self.modal['kind'] == 'text':
+            return self.modal_key(e.keysym, '' if ctrl else e.char, shift, ctrl)
         if self.modal:
             return self.modal_key(e.keysym, '' if ctrl else e.char)
         k = e.keysym
@@ -2105,7 +2689,7 @@ class App(TexTab, MusicTab):
         if k in ('F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8') and not (k == 'F5' and self.tab == BANANA):
             return self.go(int(k[1]) - 1)
         # the keys the footer shows for this tab
-        now = {{'Enter': 'return'}.get(key, key.lower()): cmd for key, _, cmd in self.keys_help()}
+        now = {{'Enter': 'return', 'Ins': 'insert', 'Del': 'delete'}.get(key, key.lower()): cmd for key, _, cmd in self.keys_help()}
         cmd = now.get(k.lower()) or {'Escape': 'B', 'Prior': 'PageUp', 'Next': 'PageDown', 'Up': k, 'Down': k, 'Left': k, 'Right': k}.get(k)
         if cmd:
             self.command(cmd, bool(e.state & 1))
@@ -2139,15 +2723,21 @@ class App(TexTab, MusicTab):
                 if keys:
                     i = keys.index(self.cur) + step if self.cur in keys else 0
                     self.select(keys[i % len(keys) if abs(step) == 1 else max(0, min(len(keys) - 1, i))])
+            elif k == 'page':
+                self.next_game()
             elif k == 'A' and self.col == 0:
                 self.col = 1
             elif k == 'A':
-                self.action_menu(self.costume_actions())
+                self.action_menu(self.ticked_actions() if self.ticked else self.costume_actions())
+            elif k == 'tick':
+                self.tick_row()
+            elif k == 'B' and self.ticked:
+                self.tick_none()
             elif k == 'X':
                 self.toggle()
             elif k == 'Y':
                 self.add_files()
-            elif k == 'Del' and self.cur and self.cur[0] == 'sec':
+            elif k == 'Del' and (self.ticked or self.cur and self.cur[0] == 'sec'):
                 self.ask_remove()
         elif self.tab in (ALPHA, SPECULAR):
             rows = self.editor_rows()
@@ -2178,17 +2768,26 @@ class App(TexTab, MusicTab):
             elif k == 'B':
                 self.go(COSTUMES)
         elif self.tab == STAGES:
-            names = [x.name for x in self.lib.stages()]
-            i = names.index(self.stage_sel) if self.stage_sel in names else 0
-            if names and (step or side):
+            names = G.SELECTABLE + [c for c in G.STAGE_NUMBER if c not in G.SELECTABLE] if self.st_page else [x.name for x in self.lib.stages()]
+            now = self.st_game if self.st_page else self.stage_sel
+            i = names.index(now) if now in names else 0
+            if step or side:
                 i += step * 4 if step and abs(step) == 1 else side or 0
-                self.stage_sel = names[max(0, min(len(names) - 1, i))]
+                now = names[max(0, min(len(names) - 1, i))] if names else None
+                if self.st_page:
+                    self.st_game = now
+                else:
+                    self.stage_sel = now
+            elif k == 'page':
+                self.stage_page(1 - self.st_page)
+            elif self.st_page and k != 'A':
+                pass
             elif k == 'A':
                 self.action_menu(self.stage_actions())
             elif k == 'X':
                 self.toggle()
             elif k == 'Y':
-                self.add_stage()
+                self.add_files()
             elif k == 'Del' and names:
                 self.ask_remove()
         elif self.tab == MUSIC:
@@ -2218,7 +2817,7 @@ class App(TexTab, MusicTab):
     def action_menu(self, actions):
         items = [(a[0], a[1]) for a in actions if a[3]]
         if items:
-            self.modal = dict(kind='menu', title='OPTIONS', lines=[self.title() if self.tab == COSTUMES else self.stage_sel], items=items, sel=0)
+            self.modal = dict(kind='menu', title='OPTIONS', lines=['%d costume%s selected' % (len(self.ticked), 's' * (len(self.ticked) > 1)) if self.tab == COSTUMES and self.ticked else self.title() if self.tab == COSTUMES else G.STAGES[self.st_game][0] if self.st_page else self.stage_sel], items=items, sel=0)
             self.dirty = True
 
     # an Xbox pad on the PC

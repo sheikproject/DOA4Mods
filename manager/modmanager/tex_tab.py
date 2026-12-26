@@ -328,6 +328,11 @@ class TexTab:
             if self.tx_flash and self.tx_flash[0] != self.tx_i:
                 self.tx_send[self.tx_flash[0]] = None
             self.tx_flash = [self.tx_i, time.time() + .6, False]
+            uses = self.tx_now()[0].uses
+            if self.cur_stage() and uses:       # a stage is big: the camera goes to a part with it, the next one each time
+                self.tx_seen = getattr(self, 'tx_seen', -1) + 1
+                objs = sorted({u[0] for u in uses})
+                self.preview.send('aim %d' % objs[self.tx_seen % len(objs)])
 
     # ------------------------------------------------------------ the canvas
 
@@ -655,6 +660,8 @@ class TexTab:
         s, side = self.section(), self.tx_side
         if not self.model:
             return
+        if self.cur_stage():
+            return self.tx_stage_out()
         items = [('A .tpr file on this PC...', self.tx_to_file)]
         if side:
             items.append(('A new head for %s...' % self.G.CHARS[int(s.get('char'))][0], self.tx_new_head))
@@ -668,6 +675,25 @@ class TexTab:
         self.modal = dict(kind='menu', title='SAVE TO', sel=0, items=items + [('Back', None)],
                           lines=['You are saving the %s of %s, with your texture changes. Where should it go?' % ('head' if side else 'body', self.title())])
         self.dirty = True
+
+    def tx_stage_out(self):
+        """the stage with its painted textures into a folder"""
+        name, dat = Path(self.model['paths'][0]).name, self.model['dat']
+        d = filedialog.askdirectory(title='Choose a folder for the stage files')
+        if not d:
+            return
+
+        def put(data):
+            def go():
+                for n, b in ((name, data[0]), (Path(dat).name, Path(dat).read_bytes() if dat else None)):
+                    p = Path(d) / n
+                    if b is None or p.is_file() and p.read_bytes() == b:
+                        continue
+                    if p.exists():
+                        raise ValueError('a different %s is already in that folder. Choose another folder' % n)
+                    p.write_bytes(b)
+            return self.do(go) and 'Saved in %s' % d
+        self.tx_build((0,), put, True)
 
     def tx_pair(self):
         """(.tpr path, .cat bytes) of the body or head on show"""
@@ -716,9 +742,18 @@ class TexTab:
     def tx_save_as(self):
         if not any(e.changed for e in self.tx_mine().values()):
             return self.say('You have not changed any texture yet', RED)
-        self.ask_text('NEW COSTUME', 'Type a name for the new costume. Use letters, numbers, _ and - only', self.lib.ini.free_name(self.cur[1] + '_recolor'), self.tx_save)
+        what = 'stage' if self.cur_stage() else 'costume'
+        self.ask_text('NEW ' + what.upper(), 'Type a name for the new %s. Use letters, numbers, _ and - only' % what,
+                      self.lib.ini.free_name((self.cur[1].lower() if what == 'stage' else self.cur[1]) + '_recolor'), self.tx_save)
 
     # ------------------------------------------------------------ drawing
+
+    def tx_sides(self, im, x0, y0, x1, items, has):
+        self.btn(im, (x0 + 8, y0 + 40, x0 + 98, y0 + 64), 'BODY', lambda: self.tx_show_side(0), 'Show the textures of the body', on=not self.tx_side, size=14)
+        self.btn(im, (x0 + 104, y0 + 40, x1 - (46 if len(items) > 1 else 8), y0 + 64), 'HEAD: ' + Path(items[self.hair_i % len(items)][0]).stem[:14] if has and items else 'HEAD',
+                 lambda: self.tx_show_side(1), 'Show the textures of the head' if has else 'This costume has no separate head: its head is part of the body', on=bool(self.tx_side), enabled=has, size=14)
+        if len(items) > 1:
+            self.btn(im, (x1 - 40, y0 + 40, x1 - 8, y0 + 64), '>', self.next_hair, 'Show the next head of this costume', size=14)
 
     def draw_textures(self, im):
         s = self.skin
@@ -730,20 +765,22 @@ class TexTab:
         x0, y0, x1, y1 = SIDE
         im.paste((32, 48, 72), (x0 + 1, y0 + 1, x1 - 1, y0 + 36))
         ks = self.tx_list() if self.model else []
-        items = self.lib.hair_items(self.section()) if self.cur else []
+        items, stage = self.lib.hair_items(self.section()) if self.cur else [], self.cur_stage()
         has = bool(self.model and self.tx_part(1))
-        self.btn(im, (x0 + 8, y0 + 40, x0 + 98, y0 + 64), 'BODY', lambda: self.tx_show_side(0), 'Show the textures of the body', on=not self.tx_side, size=14)
-        self.btn(im, (x0 + 104, y0 + 40, x1 - (46 if len(items) > 1 else 8), y0 + 64), 'HEAD: ' + Path(items[self.hair_i % len(items)][0]).stem[:14] if has and items else 'HEAD',
-                 lambda: self.tx_show_side(1), 'Show the textures of the head' if has else 'This costume has no separate head: its head is part of the body', on=bool(self.tx_side), enabled=has, size=14)
-        if len(items) > 1:
-            self.btn(im, (x1 - 40, y0 + 40, x1 - 8, y0 + 64), '>', self.next_hair, 'Show the next head of this costume', size=14)
+        if stage:
+            s.text(im, x0 + 14, y0 + 44, '%d textures' % len(ks), 17, DIM)
+        else:
+            self.tx_sides(im, x0, y0, x1, items, has)
         if self.tx_i not in ks:
             self.tx_i, self.tx_zoom, self.tx_stale = ks[0] if ks else (0, 0), None, True
         if ks and getattr(self, 'tx_fitted', None) != self.tx_key():      # another picture: all of it in view
             self.tx_fitted, self.tx_zoom, self.tx_stale = self.tx_key(), None, True
         mine = {k for k, e in self.tx_mine().items() if e.changed}
-        s.text(im, x0 + 14, y0 + 7, self.title() + (' *' if mine else ''), 20, YELLOW, width=220)
-        self.btn(im, (x1 - 90, y0 + 5, x1 - 8, y0 + 31), 'CHOOSE', self.choose_costume, 'Choose a different costume')
+        name, size = self.title() + (' *' if mine else ''), 20
+        while size > 13 and s.width(name, size) > 220:
+            size -= 1
+        s.text(im, x0 + 14, y0 + 7 + (20 - size) // 2, name, size, YELLOW, width=224)
+        self.btn(im, (x1 - 90, y0 + 5, x1 - 8, y0 + 31), 'CHOOSE', self.choose_costume, 'Choose a different costume or stage')
         if not ks:
             return s.text(im, x0 + 14, y0 + 60, 'This model has no textures', 18, DIM)
         # the small pictures
@@ -755,7 +792,7 @@ class TexTab:
                 x, y = int(b[0] + c * size), int(b[1])
                 box = (x + 2, y, x + THUMB + 6, y + THUMB + 4)
                 t = self.tx_part(k[0]).textures[k[1]]
-                tip = '%s %d   %s   %d x %d   %s' % ('head' if k[0] else 'body', k[1], NAMED.get(t.role, t.role), t.w, t.h, 'changed' if k in mine else '')
+                tip = '%s %d   %s   %d x %d   %s' % ('texture' if stage else 'head' if k[0] else 'body', k[1], NAMED.get(t.role, t.role), t.w, t.h, 'changed' if k in mine else '')
                 hot = self.hit(box, lambda k=k: self.tx_pick(k), tip.strip(), ('tx', k))
                 im.paste(YELLOW if k == self.tx_i else GREEN if k in mine else BLUE if hot else (44, 56, 62), box)
                 pic = self.tx_thumb_of(k)
@@ -765,7 +802,7 @@ class TexTab:
         t, e = self.tx_now()
         y = y0 + 70 + 3 * ROW + 3
         w, h = (e.out().shape[1::-1]) if e else (t.w, t.h)
-        s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Head' if self.tx_i[0] else 'Body', self.tx_i[1], NAMED.get(t.role, t.role)), 16, DIM)
+        s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Texture' if stage else 'Head' if self.tx_i[0] else 'Body', self.tx_i[1], NAMED.get(t.role, t.role)), 16, DIM)
         s.text(im, x0 + 12, y + 17, '%d x %d   %s' % (w, h, T.NAMES.get(t.format, '')), 16, DIM)
         note = t.role == 'Colour' and (('see', 'See-through') if 'see' in t.drawn else ('cut', 'Cut-out') if 'cut' in t.drawn else ('solid', 'Always solid'))
         if note:
@@ -787,10 +824,10 @@ class TexTab:
                 s.text(im, x0 + 12, y + 4, line, 16, DIM)
                 y += 22
         real = self.cur[0] == 'sec'
-        self.btn(im, (x0 + 8, y1 - 34, x0 + 84, y1 - 6), 'SAVE', self.tx_save, 'Save your changes in this costume. A copy of the original file is kept in the _original folder' if real else
-                 "This is one of the game's own costumes. Use SAVE AS NEW to make your own version of it", enabled=bool(mine) and real, size=14)
-        self.btn(im, (x0 + 90, y1 - 34, x0 + 194, y1 - 6), 'SAVE TO...', self.tx_save_to, 'Save this body or head as a .tpr file, or put it on another costume', size=14)
-        self.btn(im, (x0 + 200, y1 - 34, x1 - 8, y1 - 6), 'SAVE AS NEW', self.tx_save_as, 'Save as a new costume and leave this one as it is', enabled=bool(mine), size=14)
+        self.btn(im, (x0 + 8, y1 - 34, x0 + 84, y1 - 6), 'SAVE', self.tx_save, 'Save your changes in this %s. A copy of the original file is kept in the _original folder' % ('stage' if stage else 'costume') if real else
+                 "This is one of the game's own %s. Use SAVE AS NEW to make your own version of it" % ('stages' if stage else 'costumes'), enabled=bool(mine) and real, size=14)
+        self.btn(im, (x0 + 90, y1 - 34, x0 + 194, y1 - 6), 'EXPORT' if stage else 'SAVE TO...', self.tx_save_to, 'Save the stage files with your changes to a folder' if stage else 'Save this body or head as a .tpr file, or put it on another costume', size=14)
+        self.btn(im, (x0 + 200, y1 - 34, x1 - 8, y1 - 6), 'SAVE AS NEW', self.tx_save_as, 'Save as a new %s and leave this one as it is' % ('stage' if stage else 'costume'), enabled=bool(mine), size=14)
         # the tools under the picture
         a, b = CANVAS[0], CANVAS[3] + 6
         for i, (tool, label, tip) in enumerate((('paint', 'PAINT', 'Paint with the left mouse button. Right button moves the picture, wheel zooms'),

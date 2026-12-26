@@ -1,10 +1,12 @@
 """The game's look: its sprites, portraits, stage pictures, text font and chrome letters."""
+import re
 import struct
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
+import afs
 from afsmap import AFS
 from fontmap import CELLS
 from sprites import Package
@@ -46,6 +48,30 @@ class GameFiles:
                 data = f.read(n)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
+        return out
+
+    def stage(self, code, dat=False):
+        """a stage of the game: its .tpr or its s.._dat.bin"""
+        name = 's%s_dat.bin' % code if dat else 'stage_%s.tpr' % code
+        rel = 'dat/stage/stage_%s/%s' % (code, name)
+        for r in self.roots:
+            if (r / rel).is_file():
+                return r / rel
+        if not self.afs or not (self.afs / 'stg.afs').is_file():
+            return None
+        out = self.cache / 'game' / rel
+        if not out.is_file():
+            at = next((e for e in afs.entries(self.afs / 'stg.afs') if len(e[0]) > 6 and e[2] > 2048 and
+                       name.lower() in (e[0].lower(), re.sub(r'\.(t|tp)$', '.tpr', e[0].lower()), re.sub(r'\.(b|bi)$', '.bin', e[0].lower()))), None)
+            if not at:
+                return None
+            with open(self.afs / 'stg.afs', 'rb') as f:
+                f.seek(at[1])
+                data = f.read(at[2])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(name + '.part')
+            tmp.write_bytes(data)
+            tmp.replace(out)
         return out
 
     def part(self, name, ext):
@@ -247,7 +273,7 @@ class Skin:
             if at:
                 im = self.stg.image(at[0]).crop((0, at[1] * 96, 160, at[1] * 96 + 96))
             else:
-                im = self.stg.image(11).crop((0, 0, 228, 134))
+                im = self.stg.image(11).crop((0, 0, 160, 96))
             im = im.convert('RGB').resize((w, h), Image.LANCZOS)
             return im if on else ImageEnhance.Brightness(ImageEnhance.Color(im).enhance(.25)).enhance(.45)
         return self._once(('stage', at, w, h, on), make)

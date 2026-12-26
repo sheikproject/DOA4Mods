@@ -1,5 +1,7 @@
 """Fixed facts of DOA4 and the doa4mods plugin (doa4mods.c), used by the mod manager."""
 
+TESTING = False      # True: with parts that are not released yet
+
 CHARS = {  # id: (name, file prefix); 22 and 23 cannot be picked in the game
     0: ('Zack', 'zac'), 1: ('Tina', 'tin'), 2: ('Jann Lee', 'jan'), 3: ('Ein', 'ein'), 4: ('Hayabusa', 'ryu'),
     5: ('Kasumi', 'kas'), 6: ('Gen Fu', 'gen'), 7: ('Helena', 'hel'), 8: ('Leon', 'leo'), 9: ('Bass', 'bas'),
@@ -55,12 +57,17 @@ TINT, AURA = (0.9, 1.0, 1.0), (0.1, 0.4, 0.3, 10.0)  # Alpha-152's own look
 STAGES = {  # code: name, where its picture is (spStgW image, half) or None
     'HEL': ('Tritower Heliport', (3, 1)), 'KYO': ('Kyoto in Bloom (day)', (5, 1)), 'KYN': ('Kyoto in Bloom (night)', (10, 0)),
     'RN': ('Nassau Station', (9, 1)), 'AQU': ('Tatami', (10, 1)), 'MK': ('Seaside Market', (5, 0)),
-    'NY': ('Ninja Hideout', (7, 1)), 'PRO': ('The D.W.A. Coliseum', (6, 0)), 'RAY': ('The Crash Club', (6, 1)),
+    'NY': ('Ninja Hideout', (7, 1)), 'PRO': ('The D.W.A. Coliseum', (6, 0)), 'RAY': ('The Crash Club', (9, 0)),
     'SAF': ('Savannah Safari', (8, 0)), 'TC': ('DOATEC Great Hall', (4, 1)), 'TS': ('Temple on the Mountain', (7, 0)),
-    'BO': ('Biolab Core', (3, 0)), 'BRI': ('Waterfall Valley', (8, 1)), 'CP': ("Gambler's Paradise", (9, 0)),
+    'BO': ('Biolab Core', (3, 0)), 'BRI': ('Waterfall Valley', (8, 1)), 'CP': ("Gambler's Paradise", (6, 1)),
     'DS': ('Experimental Playground', (4, 0)), 'MK2': ('Seaside Market (below)', None), 'NY2': ('Ninja Hideout (below)', None),
     'TS2': ('Temple (below)', None), 'BAB': ('Cutscene: BAB', None), 'POL': ('Cutscene: opera', None),
-    'DAN': ('Cutscene: DAN', None), 'TCR': ('Cutscene: TCR', None), 'KYR': ('Cutscene: KYR', None)}
+    'DAN': ('Cutscene: DAN', None), 'TCR': ('Cutscene: TCR', None), 'KYR': ('Cutscene: KYR', None),
+    'NEW': ('New stage', None)}
+STAGE_NUMBER = {  # the game's own number of each stage
+    'DS': 10, 'BO': 12, 'TC': 13, 'MK': 14, 'NY': 15, 'TS': 16, 'CP': 17, 'RN': 19, 'PRO': 20, 'KYO': 21, 'MK2': 22, 'AQU': 23,
+    'SAF': 24, 'BRI': 26, 'POL': 28, 'NY2': 29, 'TS2': 30, 'KYN': 31, 'DAN': 35, 'RAY': 36, 'HEL': 37, 'BAB': 38, 'TCR': 40, 'KYR': 41}
+STAGE_MAX = 0x2A3B800   # the biggest stage model on the disc: nothing larger is known to fit
 SELECTABLE = [k for k, v in STAGES.items() if v[1]]
 FREE_STAGES = ('MDL', 'GL1', 'WAL', 'WL2', 'LOB', 'ST', 'MT', 'SNW')  # need their own tpr and dat
 STAGE_PRESETS = [  # ready-made entries: section name, keys (doa4lr.ini's own examples)
@@ -71,6 +78,7 @@ STAGE_PRESETS = [  # ready-made entries: section name, keys (doa4lr.ini's own ex
     ('heliport_tina', [('stage', 'HEL'), ('story', '4 1')]), ('heliport_ayane', [('stage', 'HEL'), ('story', '7 13')]),
     ('heliport_helena', [('stage', 'HEL'), ('story', '6 7')]), ('doatec_burning', [('stage', 'TC'), ('story', '6 11')]),
     ('waterfall_story', [('stage', 'BRI'), ('variant', '1')])]
+STAGE_PICTURE = {d['stage']: d['picture'] for d in (dict(k) for _, k in STAGE_PRESETS) if 'picture' in d}
 
 # who has an own song: [bgm] key, name, the game's own cue (menu.c, BGM_KEY in doa4mods.c)
 BGM = [('zack', 0), ('tina', 1), ('jannlee', 2), ('ein', 3), ('hayabusa', 4), ('kasumi', 5), ('genfu', 6), ('helena', 7),
@@ -82,6 +90,8 @@ OPTIONS = [  # key, label, what it does, values
     ('hidden_costumes', 'Hidden costumes', "Adds costumes the game keeps hidden, such as Helena's opera dress and Kokoro's kimonos", '01'),
     ('alpha_select', 'Alpha-152 selectable', 'Lets you pick Alpha-152 on the character select screen', '01'),
     ('costume_rows', 'Costume rows', 'How many costumes the list on the select screen shows at once', [str(k) for k in range(1, 11)]),
+    ('costume_tabs', 'Sort costumes by game', 'Costumes from DOA2 Ultimate, costumes from DOA3 and mods get their own lists on character select. Left and right change the list', '01'),
+    ('skip_intro', 'Skip intro movie', 'The game starts without the Team Ninja movie', '01'),
     ('tag_all_stages', 'All stages in tag battles', 'Lets you use every stage in tag and team battles. Without it, only 3 can be used', '01'),
     ('keep_debris', 'Keep debris', 'Broken windows, boxes and branches stay on the ground during the fight', '01'),
     ('versus_music', 'Versus music', "Which song plays in versus: the game's playlist, player 1's song, player 2's song, or a random one", ['playlist', 'p1', 'p2', 'random']),

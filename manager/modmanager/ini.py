@@ -205,6 +205,19 @@ class Ini:
             b += 1
         self.text = ''.join(lines[:a] + lines[b:])
 
+    def move(self, name):
+        """a section whose char was changed goes to the part of that character, with the comments right above it"""
+        s, lines, eol = self.find(name), self.lines(), self.eol
+        a = s.first
+        while a and _strip(lines[a - 1]).startswith(';') and not lines[a - 1].startswith(OFF) and head(lines[a - 1]) == -1:
+            a -= 1
+        block = [x if x.endswith('\n') else x + eol for x in lines[a:s.last + 1]]
+        self.remove(name)
+        if a < s.first:
+            lines = self.lines()
+            self.text = ''.join(lines[:a] + lines[s.first:])
+        self.place([eol] + block, rank_of(name, [(k, v) for k, v, _ in s.keys]))
+
     def swap(self, name, other):
         """two sections trade places (their order in the file is their order in the game)"""
         a, b = sorted((self.find(name), self.find(other)), key=lambda s: s.first)
