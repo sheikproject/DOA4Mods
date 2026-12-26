@@ -600,6 +600,8 @@ static DWORD Hook_CamBuild(DWORD cam, DWORD b, DWORD c, DWORD d, DWORD e, DWORD 
     float saved[6], fw[3];
     volatile float *eye, *tgt;
     DWORD r, k;
+    if (!s_viewOpen && cam >= G_CAMERAS && cam < G_CAMERAS + 5 * 0x10F0)   /* 1.13: a breaking floor's own view */
+        NsBreakCamera((volatile float *)(cam + 0xA8), (volatile float *)(cam + 0xB8));
     if (!s_viewOpen || cam < G_CAMERAS || cam >= G_CAMERAS + 5 * 0x10F0)
         return ((Fn8)Tramp_CamBuild)(cam, b, c, d, e, f, g, h);
     eye = (volatile float *)(cam + 0xA8);

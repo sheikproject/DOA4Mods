@@ -519,7 +519,8 @@ typedef struct { char name[104]; DWORD at, size; } PackFile;   /* the name's las
 static BOOL PackWant(const char *n)
 {
     DWORD l = (DWORD)strlen(n);
-    return l > 4 && (!_stricmp(n + l - 4, ".tpr") || !_stricmp(n + l - 4, ".cat") || !_stricmp(n + l - 4, ".bin"));
+    return l > 4 && (!_stricmp(n + l - 4, ".tpr") || !_stricmp(n + l - 4, ".cat") || !_stricmp(n + l - 4, ".bin") ||
+                     !_stricmp(n + l - 4, ".dsc") || !_stricmp(n + l - 4, ".ini"));   /* (the last two: a stage's name and picture, its settings) */
 }
 
 static void PackAdd(PackFile *list, DWORD *count, const char *name, DWORD at, DWORD size)

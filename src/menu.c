@@ -126,7 +126,7 @@ static DWORD s_saveMatN;
 #define FV(a) (*(volatile float *)(a))
 
 /* ---- Options (0.56; 0.94: the BACK + LB panel is gone, the rows live in Settings > Others) ---- */
-enum { OP_DEBRIS, OP_TAG, OP_HIDDEN, OP_ALPHA, OP_ROWS, OP_TRACE, OP_VMUSIC, OP_STORY, OP_TABOSS, OP_MUSIC, OP_CLOSE, OP_ROWS_N };
+enum { OP_DEBRIS, OP_TAG, OP_HIDDEN, OP_ALPHA, OP_ROWS, OP_TRACE, OP_VMUSIC, OP_STORY, OP_TABOSS, OP_TABS, OP_INTRO, OP_MUSIC, OP_CLOSE, OP_ROWS_N };
 static BOOL s_storyOk, s_taBossOk, s_setSe;
 static DWORD s_opt_story, s_opt_taboss;
 static void ApplyTaBoss(void);
@@ -166,7 +166,7 @@ static volatile BOOL s_optOpen;
 static DWORD s_optOwner, s_optUndrawn;
 static int s_optRow;
 static BOOL s_optChanged;
-static BOOL s_saveOpt[5];
+static BOOL s_saveOpt[7];
 static DWORD s_saveOptRows;
 
 /* a mesh's material record: +0 diffuse, +0x10 ambient, +0x20 specular rgba, +0x30 power */
@@ -1191,7 +1191,7 @@ static void EditorAddSlot(void)
         li = s_look_idx[c][cos];
         if (li) {
             s_look_idx[c][idx] = (WORD)li;
-            if (c != ALPHA_CHAR) s_look_flag[(c << 6) + idx] = 1;
+            if (c != ALPHA_CHAR) s_look_flag[(c << 7) + idx] = 1;
         }
         for (k = 0; k < s_saveMatN; k++) MatAdd(c, idx, &s_saveMat[k]);
     } else {
@@ -1201,15 +1201,16 @@ static void EditorAddSlot(void)
         memcpy(s_look_refract[li], s_saveAura, sizeof s_saveAura);
         s_look_colors[li] = 1;
         s_look_idx[c][idx] = (WORD)(li + 1);
-        if (c != ALPHA_CHAR) s_look_flag[(c << 6) + idx] = 1;
+        if (c != ALPHA_CHAR) s_look_flag[(c << 7) + idx] = 1;
     }
     strncpy(s_sec_names[s_num_secs], s_slotName, sizeof s_sec_names[0] - 1);
     s_entry_sec[c][idx] = (WORD)++s_num_secs;
     s_list_len[c]++;
     s_costumes[c]++;
+    s_cosNew[c]++;                 /* last in the list for now: the cursors keep their costumes */
     /* the game reads the plugin's copies (also for a character that had none before) */
     ApplyVisible();
-    for (k = 0; k < 4; k++) G8(G_SEL_COUNTS + k * 0x19 + c) = v_costumes[c];
+    for (k = 0; k < 4; k++) G8(G_SEL_COUNTS + k * 0x19 + c) = CosCount(c);
     Trace(TRACE_MENU, 7, c, idx, s_costumes[c]);
 }
 
@@ -1517,6 +1518,7 @@ static void OptionsClose(void)
         /* saved by the plugin thread */
         s_saveOpt[0] = s_opt_debris, s_saveOpt[1] = s_opt_tag_stages, s_saveOpt[2] = s_opt_hidden;
         s_saveOpt[3] = s_opt_alpha, s_saveOpt[4] = s_opt_trace;
+        s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro;
         s_saveOptRows = s_opt_cos_rows;
         s_saveRequest |= SAVE_OPTIONS;
         s_optChanged = FALSE;
@@ -1565,6 +1567,15 @@ static void OptionsChange(int dir)
         ApplyTaBoss();
         s_setSe = TRUE;
         return;
+    case OP_TABS:
+        s_opt_tabs = !s_opt_tabs;
+        s_vis_dirty = TRUE;
+        if (!s_on_select) ApplyVisible();
+        break;
+    case OP_INTRO:
+        if (!s_introOk) return;
+        s_opt_intro = !s_opt_intro;
+        break;
     case OP_MUSIC:
         if (dir > 0) {
             s_muOpen = TRUE;
@@ -1587,10 +1598,14 @@ static void OptionsChange(int dir)
  * 825208D8 (82520AF0/AF8). Row count: getter 82520DA8, jump-table entry 13 at 82520E00. The
  * page's input 8251E1C8 passes the count as li r4,3 (cursor 8251C2D0, back 8251CA28, Default
  * 8251D0D0 = A on the last row). Descriptions: {B1, B2, B4}[row] built at 823A2538. Values:
+ * 1.20: 14 rows do not fit at the game's 26 lines a row, the last two were under the description: this page
+ * uses 22. Boxes: +0xC of the page's record 82C7A5C8; labels: mulli r11,r31,26 at 823A16C0; values: addi
+ * r25,r25,26 at 823A1A38. The last two are shared with the other pages, so they are
+ * 22 only while this page draws (SetPitch).
  * 825208D8(value, item id - 1) from the page draw 823A3200. The plugin's rows get item ids 1..7
  * (nothing in the page acts on them) and their value text while the page draws. */
 #define SET_FIRST   2                       /* System Voice, Your Age, then the plugin's rows */
-#define SET_N       9                       /* OP_DEBRIS .. OP_TABOSS */
+#define SET_N       11                      /* OP_DEBRIS .. OP_INTRO */
 #define SET_ROWS    (SET_FIRST + SET_N + 1) /* and Default */
 #define SET_CURSOR  0x83101F84              /* cursor per menu depth (u16), depth at 831A649C */
 #define SET_DEPTH   0x831A649C
@@ -1598,11 +1613,19 @@ static DWORD s_setTbl[SET_ROWS * 2], s_setDesc[SET_ROWS];
 static DWORD s_setMsgBuf[(SET_N * 2 + 1) * 8];
 static volatile LONG s_setPressed;
 static volatile LONG s_setDrawing;
+#define SET_PITCH   22
+/* n = lines a row. Only the game's draw thread runs this code (a branch cannot reach the plugin: 1.20 crashed) */
+static void SetPitch(DWORD n)
+{
+    WriteCode(0x823A16C0, 0x1D7F0000 | n);
+    WriteCode(0x823A1A38, 0x3B390000 | n);
+}
 static DWORD s_setLastTick;
 static WCHAR s_setNum[4];
 static const WCHAR *const SET_LABEL[SET_N] = {L"Keep Stage Debris", L"All Stages in Tag/Team", L"Unplayable Costumes",
                                               L"Enable Alpha-152", L"Costume Rows per Panel", L"Log Trace",
-                                              L"Versus Music", L"Story Chapter", L"Time Attack Challenger"};
+                                              L"Versus Music", L"Story Chapter", L"Time Attack Challenger",
+                                              L"Sort Costumes by Game", L"Skip Intro Movie"};
 static const WCHAR *const SET_DESC[SET_N] = {
     L"Broken stage pieces stay on the floor.",
     L"All stages can be picked in tag and team battles.",
@@ -1612,7 +1635,9 @@ static const WCHAR *const SET_DESC[SET_N] = {
     L"Enable the log file (doa4mods_log.txt).",
     L"Choose whose music plays in versus and other modes.",
     L"Story mode starts at this chapter until you turn the game off.",
-    L"Choose who appears in the extra Time Attack fight, once unlocked."};
+    L"Choose who appears in the extra Time Attack fight, once unlocked.",
+    L"Each game has its own costume list. Press left or right to change it.",
+    L"The game starts without the Team Ninja movie."};
 static const WCHAR *const SET_VM[VM_COUNT] = {L"Default", L"Player 1's Character", L"Player 2's Character",
                                               L"Random Song"};
 
@@ -1740,6 +1765,8 @@ static const WCHAR *Hook_SetStr(DWORD a, DWORD kind)
         case OP_HIDDEN: return SetOnOff(TRUE, s_opt_hidden);
         case OP_ALPHA: return SetOnOff(s_alphaGridOk, s_opt_alpha);
         case OP_TRACE: return SetOnOff(TRUE, s_opt_trace);
+        case OP_TABS: return SetOnOff(TRUE, s_opt_tabs);
+        case OP_INTRO: return SetOnOff(s_introOk, s_opt_intro);
         case OP_VMUSIC: return SET_VM[s_opt_vmusic % VM_COUNT];
         case OP_STORY:
             if (!s_storyOk) return L"N/A";
@@ -1762,7 +1789,9 @@ static DWORD Hook_SetDraw(DWORD obj, DWORD state)
 {
     DWORD r;
     InterlockedIncrement(&s_setDrawing);
+    SetPitch(SET_PITCH);
     r = ((SetDrawFn)Tramp_SetDraw)(obj, state);
+    SetPitch(26);
     InterlockedDecrement(&s_setDrawing);
     return r;
 }
@@ -1772,6 +1801,7 @@ static void OptionsSave(void)
     /* saved by the plugin thread */
     s_saveOpt[0] = s_opt_debris, s_saveOpt[1] = s_opt_tag_stages, s_saveOpt[2] = s_opt_hidden;
     s_saveOpt[3] = s_opt_alpha, s_saveOpt[4] = s_opt_trace;
+    s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro;
     s_saveOptRows = s_opt_cos_rows;
     s_saveRequest |= SAVE_OPTIONS;
     s_optChanged = FALSE;
@@ -1890,7 +1920,9 @@ static void SettingsInstall(void)
               CodeIs(0x82520AF0, 0x3D4082C3) && CodeIs(0x82520AF8, 0x394A4FC8) && G32(0x82520E00) == 0x82520E34 &&
               CodeIs(0x8251E1D8, 0x38800003) && CodeIs(0x8251E204, 0x38800003) && CodeIs(0x8251E250, 0x38800003) &&
               CodeIs(0x825208D8, 0x7D8802A6) && CodeIs(0x823A3200, 0x7D8802A6) && CodeIs(0x8251E1C8, 0x7D8802A6) &&
-              G32(0x82C34FC8) == 0x18 && G32(0x82C34FD8) == 0x1D;
+              G32(0x82C34FC8) == 0x18 && G32(0x82C34FD8) == 0x1D &&
+              CodeIs(0x823A16C0, 0x1D7F001A) && CodeIs(0x823A1A38, 0x3B39001A) &&
+              G32(0x82C7A5C8) == 13 && G16(0x82C7A5D4) == 26;
     for (k = 0; k < 10 && ok; k++) ok = CodeIs(0x823A2538 + k * 4, desc_old[k]);
     if (!ok) {
         Log("settings: no plugin options in Others (only on Rev 1)");
@@ -1904,7 +1936,7 @@ static void SettingsInstall(void)
         s_setDesc[SET_FIRST + k] = SetMsg(k * 2 + 1, SET_DESC[k]);
     }
     s_setTbl[(SET_ROWS - 1) * 2] = 0x1D, s_setTbl[(SET_ROWS - 1) * 2 + 1] = 0x2A7;
-    __dcbst(0, s_setTbl), __dcbst(0, (BYTE *)s_setTbl + 64), __dcbst(0, (BYTE *)s_setTbl + 96);
+    __dcbst(0, s_setTbl), __dcbst(0, (BYTE *)s_setTbl + 64), __dcbst(0, (BYTE *)s_setTbl + 111);
     /* row count of the page: li r11,N; extsh r3,r11; blr */
     WriteCode(c, 0x39600000 | SET_ROWS);
     WriteCode(c + 4, 0x7D630734);
@@ -1923,6 +1955,8 @@ static void SettingsInstall(void)
     WriteCode(0x823A2544, 0x548B103A);
     WriteCode(0x823A2548, 0x7F4B182E);
     for (k = 0; k < 5; k++) WriteCode(0x823A254C + k * 4, 0x60000000);
+    G16(0x82C7A5D4) = SET_PITCH;
+    c = (DWORD)Pad_SetCount;
     G32(0x82520E00) = c;
     FlushLine(0x82520E00);
     Log("settings: %u plugin options in Settings > Game > Others", SET_N);
@@ -2232,10 +2266,13 @@ static void Hook_ViewApply(void)
 }
 
 /* 823B9CC8 SPR_FlushQueue: the editor goes in front of everything the game queued */
+static BOOL TabsOn(void);
+static void TabsDraw(void);
 static void Hook_FlushQueue(void)
 {
     DWORD slot = 0, saved_handles = 0, saved_rects = 0, i;
-    if ((s_menuOpen || s_viewOpen || s_optOpen || s_sv) && MenuFontInit() && (slot = MenuFreeSlot()) != 0) {
+    DWORD pale = NsPale();
+    if ((s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale) && MenuFontInit() && (slot = MenuFreeSlot()) != 0) {
         BYTE clip = G8(G_SPR_CLIP);
         s_menuSlot = slot;
         s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
@@ -2246,6 +2283,7 @@ static void Hook_FlushQueue(void)
         G32(G_SPR_HANDLES + slot * 4) = (DWORD)s_fontHandles;
         G32(G_SPR_RECTS + slot * 4) = (DWORD)s_fontRects;
         G8(G_SPR_CLIP) = 0;
+        if (pale) MenuBox(0, 0, 1280, 720, pale << 24 | 0x9DC5FF);   /* 1.13: the end of a breaking floor */
         if (s_optOpen) {
             OptionsDraw();  /* over the game's screen */
             s_optUndrawn = 0;
@@ -2255,7 +2293,7 @@ static void Hook_FlushQueue(void)
             if (s_viewHud != 2) MenuHideAllSprites();
             ViewerDraw();
             s_viewUndrawn = 0;
-        } else {
+        } else if (s_menuOpen) {
             MenuHideGameSprites();
             EditorDraw();
             s_menuUndrawn = 0;
@@ -2266,6 +2304,12 @@ static void Hook_FlushQueue(void)
         s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
         G8(G_SPR_CLIP) = 0;
         UpdSmall();
+        G8(G_SPR_CLIP) = clip;
+    } else if (TabsOn()) {  /* 1.19: the names of the costume lists on character select; only pictures of spBase */
+        BYTE clip = G8(G_SPR_CLIP);
+        s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
+        G8(G_SPR_CLIP) = 0;
+        TabsDraw();
         G8(G_SPR_CLIP) = clip;
     }
     ((VoidFn)Tramp_FlushQueue)();
@@ -2307,6 +2351,7 @@ static BOOL WriteWhole(const char *name, const void *data, DWORD size)
 #endif
 #include "ini_edit.h"
 #include "mods_page.c"
+#include "tabs.c"
 static BOOL WriteNewIni(void) { return WriteWhole(g_ini, INI_NEW, sizeof INI_NEW - 1); }
 
 static void SaveIni(DWORD what)
@@ -2339,10 +2384,11 @@ static void SaveIni(DWORD what)
     _snprintf(a, sizeof a, "%.3f %.3f %.3f %.1f", s_saveAura[0], s_saveAura[1], s_saveAura[2], s_saveAura[3]);
     a[sizeof a - 1] = 0;
     if (what & SAVE_OPTIONS) {
-        static const char *const key[5] = {"keep_debris", "tag_all_stages", "hidden_costumes", "alpha_select", "trace"};
+        static const char *const key[7] = {"keep_debris", "tag_all_stages", "hidden_costumes", "alpha_select", "trace",
+                                          "costume_tabs", "skip_intro"};
         char v[16];
         DWORD i;
-        for (i = 0; i < 5 && ok; i++) ok = IniSet(buf, cap, "options", key[i], NULL, s_saveOpt[i] ? "1" : "0", eol);
+        for (i = 0; i < 7 && ok; i++) ok = IniSet(buf, cap, "options", key[i], NULL, s_saveOpt[i] ? "1" : "0", eol);
         _snprintf(v, sizeof v, "%u", s_saveOptRows);
         v[sizeof v - 1] = 0;
         if (ok) ok = IniSet(buf, cap, "options", "costume_rows", NULL, v, eol);

@@ -561,7 +561,7 @@ static void HeadsDraw(float t)
     if (s_zsOn) ShopPic9(104, x, y, w, h, 1, Fade(0xFFFFFFFF, t));
     else GameBox(x, y, w, h, (DWORD)(0xE0 * t));
     FitShade(x + 34, y + 32, "Heads", w - 68, 0xFFFFFFFF, 1.8f);
-    WrapText(x + 34, y + 64, s_hdFull ? "This costume cannot have more heads." : s_hdAsk ? "This costume has no head. Pick one or more." :
+    WrapText(x + 34, y + 64, s_hdFull ? "This costume cannot have more heads." : s_hdAsk ? "This costume came without a head. Pick one or more, or No head." :
              "Pick one or more. Number 1 is used first. The others are extra hairstyles.", w - 64, 3, s_hdFull ? 0xFFFF9080 : 0xFFE8E8E8, 1.25f, 22);
     for (k = s_hdTop; k < (int)s_hdN && k < s_hdTop + HD_ROWS; k++) {
         const float yy = ly + (k - s_hdTop) * row;
@@ -569,12 +569,12 @@ static void HeadsDraw(float t)
         char v[48], *dot;
         for (i = 0; i < s_hdOnN && s_hdOn[i] != k; i++) {}
         if (cur) MenuBox(x + 28, yy - 4, w - 62, row - 1, 0xD0FFFFFF);
-        MenuBox(x + 34, yy - 1, 22, 22, i < s_hdOnN ? 0xFF28963C : 0x90000000);
+        MenuBox(x + 34, yy - 1, 22, 22, i < s_hdOnN || (!k && !s_hdOnN) ? 0xFF28963C : 0x90000000);
         if (i < s_hdOnN) {
             _snprintf(v, sizeof v, "%u", i + 1);
             GameText(x + 45 - GameTextWidth(v, 1.3f) * 0.5f, yy + 1, v, 0xFFFFFFFF, 1.3f);
         }
-        _snprintf(v, sizeof v, "%.47s", s_hd[k]);
+        _snprintf(v, sizeof v, "%.47s", k ? s_hd[k] : "No head");
         if ((dot = strchr(v, '.')) != NULL) *dot = 0;   /* a mod's: my.tpr/my.cat */
         FitText(x + 66, yy + 1, v, w - 106, cur ? 0xFF101010 : dot ? 0xFFFFD24A : 0xFFFFFFFF, 1.45f);
     }

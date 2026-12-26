@@ -1719,37 +1719,6 @@ static BOOL MvSmooth(Mv *m, DWORD *out, DWORD *tmp, DWORD w, DWORD h, float angl
     return TRUE;
 }
 
-#if defined _XBOX && !defined DOA4_TITLE   /* (reading models: small rather than fast in the DashLaunch build) */
-#pragma optimize("s", on)
-#endif
-/* ---- which files a line of doa4lr.ini means */
-/* the setting key of section s in the text, "" when it is not there */
-static void MmSetting(const char *t, const MmSec *s, const char *key, char *out, DWORD size)
-{
-    const char *p = t + s->first, *end = t + s->end;
-    DWORD k = (DWORD)strlen(key);
-    out[0] = 0;
-    while (p < end) {
-        const char *e = p + strcspn(p, "\r\n"), *q = p;
-        while (q < e && (*q == ' ' || *q == '\t')) q++;
-        if (e - q > 4 && !strncmp(q, MM_OFF, 5)) for (q += 5; q < e && (*q == ' ' || *q == '\t');) q++;
-        if ((DWORD)(e - q) > k && !_strnicmp(q, key, k) && strchr(" \t=", q[k])) {
-            const char *v = q + k;
-            DWORD n = 0;
-            while (v < e && (*v == ' ' || *v == '\t')) v++;
-            if (v < e && *v == '=') {
-                for (v++; v < e && (*v == ' ' || *v == '\t');) v++;
-                while (v < e && *v != ';' && n < size - 1) out[n++] = *v++;
-                while (n && (out[n - 1] == ' ' || out[n - 1] == '\t')) n--;
-                out[n] = 0;
-                return;
-            }
-        }
-        p = e;
-        while (p < end && (*p == '\r' || *p == '\n')) p++;
-    }
-}
-
 /* one side of a part: a file of the mods folder (with a dot), else a part's name: the mods folder first (a
  * replaced part), then the game */
 static void MvSide(const char *spec, const char *ext, Src *s)
@@ -1799,6 +1768,34 @@ static void HdOf(const char *t, const MmSec *s, BOOL on)
     MmSetting(t, s, "extra", v, sizeof v), HdAdd(v, on);
     MmSetting(t, s, "hair", v, sizeof v), HdAdd(v, on);
 }
+/* the heads that came with a mod of the fighter and that no costume uses now: files of the record no section names */
+static void HdLeft(const char *t, int c)
+{
+    DWORD cap;
+    char *r = MmText(MM_RECORD, 0, &cap), a[48], v[96];
+    const char *p, *m, *x;
+    if (r && JsOk(r)) for (p = JsWs(JsWs(r) + 1); *p == '"'; p = JsWs(JsSkip(JsWs(JsSkip(p))))) {
+        BOOL his = FALSE;
+        MmSec s;
+        JsStr(p, a, 16);
+        m = JsKey(r, a);
+        for (x = JsFirst(JsKey(m, "sections")); x && !his; x = JsNext(x)) {
+            JsStr(x, a, sizeof a);
+            if (!MmFind(t, a, &s)) continue;
+            MmSetting(t, &s, "char", v, sizeof v);
+            his = v[0] && (int)strtoul(v, NULL, 0) == c;
+        }
+        for (x = his ? JsFirst(JsKey(m, "files")) : NULL; x; x = JsNext(x)) {
+            DWORD k;
+            JsStr(x, a, sizeof a - 4);
+            k = (DWORD)strlen(a);
+            if (k < 5 || _stricmp(a + k - 4, ".tpr") || strpbrk(a, "/\\:") || MmNames(t, a, NULL) || !OsExists(a)) continue;
+            _snprintf(v, sizeof v, "%s/%.*s.cat", a, (int)k - 4, a);
+            if (OsExists(v + k + 1) && !MmNames(t, v + k + 1, NULL)) HdAdd(v, FALSE);
+        }
+    }
+    CoreFree(r);
+}
 static BOOL MmHeads(const char *name)
 {
     DWORD cap, i, at = 0;
@@ -1811,9 +1808,11 @@ static BOOL MmHeads(const char *name)
         MmSetting(t, &s, "char", chr, sizeof chr);
         c = (int)strtoul(chr, NULL, 0);
         if (c < MD_CHARS && MmHeadCount(c)) {
+            strcpy(s_hd[0], "none"), s_hdN = 1;     /* the first row: no head */
             HdOf(t, &s, TRUE);
             for (i = sizeof MD_HAIR / sizeof MD_HAIR[0]; i-- > 0;) if (!strncmp(MD_HAIR[i][0], MD_PREFIX[c], 3)) HdAdd(MD_HAIR[i][1], FALSE);
             while (MmNextSec(t, &at, &s, chr, a, b)) if (chr[0] && (int)strtoul(chr, NULL, 0) == c) HdOf(t, &s, FALSE);
+            HdLeft(t, c);
         }
     }
     CoreFree(t);
@@ -1823,6 +1822,10 @@ static BOOL MmHeads(const char *name)
 static BOOL HdFlip(DWORD k)
 {
     DWORD i, n = (DWORD)strlen(s_hd[k]);
+    if (!k) {                    /* no head */
+        s_hdOnN = 0;
+        return TRUE;
+    }
     for (i = 0; i < s_hdOnN; i++) {
         if (s_hdOn[i] != k) {
             n += (DWORD)strlen(s_hd[s_hdOn[i]]) + 2;

@@ -9,7 +9,7 @@
 #define SV_SELECT_UPDATE 0x82522950   /* scene record +4 of character select */
 #define SV_REC(p)  (0x82E762BC + (p) * 0x24)   /* the screen's record per player: +0x10 x, y, w, h of its window */
 #define SV_REQ(p)  (0x831035D4 + (p) * 8)      /* its load request: +5 = 2 and +6 = 0 once the model is there */
-static char s_svHead[96];              /* the head to put on, "": as it is set */
+static char s_svHead[96];              /* the head to put on, "": as it is set, "none": no head */
 static volatile DWORD s_svJob;         /* plugin thread: 1 open, 2 another head */
 static volatile DWORD s_svChr, s_svIdx, s_svSlot;
 static volatile BOOL s_svNew;          /* s_svIdx is another entry now */
@@ -44,7 +44,7 @@ static char *SvSection(const char *name, const char *head, DWORD *chr)
             for (p = e; p < end && (*p == '\r' || *p == '\n');) p++;
         }
         *o = 0;
-        if (head[0]) sprintf(o, "hair = %.95s\n", head);
+        if (head[0] && strcmp(head, "none")) sprintf(o, "hair = %.95s\n", head);
     } else MmFail("the console is out of memory");
     CoreFree(t);
     return b;
@@ -57,7 +57,7 @@ static void SvDrop(void)
     if (!s_svHeld) return;
     s_num_mat = s_svMat0, s_num_looks = s_svLook0;
     for (k = 0; k < 2 && s_svBase + k < MAX_COSTUMES; k++)
-        s_look_idx[c][s_svBase + k] = 0, s_look_flag[(c << 6) + s_svBase + k] = 0, s_entry_sec[c][s_svBase + k] = 0;
+        s_look_idx[c][s_svBase + k] = 0, s_look_flag[(c << 7) + s_svBase + k] = 0, s_entry_sec[c][s_svBase + k] = 0;
     s_svHeld = FALSE;
 }
 
@@ -76,7 +76,7 @@ static BOOL SvBuild(const char *name, const char *head)
         return MmFail("this fighter has too many costumes");
     }
     for (i = s_svMat0; i < s_num_mat; i++) if (s_mat[i].chr == c && s_mat[i].idx == idx) s_mat[i].chr = 0xFF;
-    s_look_idx[c][idx] = 0, s_look_flag[(c << 6) + idx] = 0;
+    s_look_idx[c][idx] = 0, s_look_flag[(c << 7) + idx] = 0;
     s_num_looks = s_svLook0 + (idx != s_svBase);   /* one Alpha look per entry */
     map = s_map_len[c], cos = s_costumes[c], secs = s_num_secs;
     s_list_len[c] = (BYTE)idx;
@@ -99,7 +99,7 @@ static void SvService(void)
     if (!job) return;
     s_mmIni = g_ini;
     s_mmErr[0] = 0;
-    if (job == 1) MmHeads(s_vwName);
+    if (job == 1) MmHeads(s_vwName), s_hdRow = s_hdOnN ? s_hdOn[0] : 0;   /* the cursor on the head it wears */
     ok = SvBuild(s_vwName, job == 1 ? "" : s_svHead);
     Log("mods: %s%s%s on character select: %s", s_vwName, job == 1 ? "" : " with ", job == 1 ? "" : s_svHead, ok ? "ready" : s_mmErr);
     if (!ok) _snprintf(s_vwErr, sizeof s_vwErr, "%s", s_mmErr), s_vwErr[sizeof s_vwErr - 1] = 0;
@@ -357,7 +357,7 @@ static void SvDraw(void)
         FitShade(1236 - GameTextWidth("Right stick: zoom", 1.25f), 613, "Right stick: zoom", 400, 0xFFE8E8E8, 1.25f);
         if (s_hdN) foot[nf].btn = BASE_BTN_X, foot[nf++].what = "Pick Head";
         foot[nf].btn = BASE_BTN_A, foot[nf++].what = s_svSpin ? "Stop" : "Turn";
-        foot[nf].btn = BASE_BTN_B, foot[nf++].what = "Back";
+        foot[nf].btn = BASE_BTN_B, foot[nf++].what = "Confirm";
         FootDraw(foot, nf, 1);
     }
 }

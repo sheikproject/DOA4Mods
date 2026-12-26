@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.9"
+#define PLUGIN_VERSION  "1.26"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -94,7 +94,8 @@ static const char *const BUILD_NAME[NUM_BUILDS] = {
     "Rev 1 (default.xex v0.0.0.9)", "original release (default.xex v0.0.0.6)",
     "original + Title Update #1 (default.xex v0.0.1.6)"};
 static DWORD g_build;               /* BUILD_*: which game is running */
-static const AddrPair *s_map_tbl, *s_chk_tbl;
+static const AddrPair *s_map_tbl, *s_chk_tbl;   /* s_chk_tbl: runs {first address, index in s_chk_words} */
+static const DWORD *s_chk_words;
 static DWORD s_map_n, s_chk_n;
 static DWORD s_scratch[64], s_t_missing;
 
@@ -103,10 +104,10 @@ static void SetBuild(DWORD b)
     g_build = b;
     if (b == BUILD_ORIGINAL) {
         s_map_tbl = ADDR_V1, s_map_n = sizeof ADDR_V1 / sizeof ADDR_V1[0];
-        s_chk_tbl = V1_WORDS, s_chk_n = sizeof V1_WORDS / sizeof V1_WORDS[0];
+        s_chk_tbl = V1_RUNS, s_chk_n = sizeof V1_RUNS / sizeof V1_RUNS[0] - 1, s_chk_words = V1_WORDS;
     } else if (b == BUILD_TU) {
         s_map_tbl = ADDR_TU, s_map_n = sizeof ADDR_TU / sizeof ADDR_TU[0];
-        s_chk_tbl = TU_WORDS, s_chk_n = sizeof TU_WORDS / sizeof TU_WORDS[0];
+        s_chk_tbl = TU_RUNS, s_chk_n = sizeof TU_RUNS / sizeof TU_RUNS[0] - 1, s_chk_words = TU_WORDS;
     } else {
         s_map_tbl = s_chk_tbl = NULL, s_map_n = s_chk_n = 0;
     }
@@ -129,15 +130,17 @@ static DWORD T(DWORD a)
 /* the word at code address a (Rev 1 numbering) is what the running build has there */
 static BOOL CodeIs(DWORD a, DWORD rev1_word)
 {
-    long lo = 0, hi = (long)s_chk_n - 1;
+    long lo = 0, hi = (long)s_chk_n - 1, best = -1;
+    DWORD k;
     if (g_build == BUILD_REV1) return G32(a) == rev1_word;
     while (lo <= hi) {
         long m = (lo + hi) / 2;
-        if (s_chk_tbl[m].rev1 == a) return G32(T(a)) == s_chk_tbl[m].v1;
-        if (s_chk_tbl[m].rev1 < a) lo = m + 1;
+        if (s_chk_tbl[m].rev1 <= a) best = m, lo = m + 1;
         else hi = m - 1;
     }
-    return FALSE;
+    if (best < 0) return FALSE;
+    k = s_chk_tbl[best].v1 + (a - s_chk_tbl[best].rev1) / 4;
+    return k < s_chk_tbl[best + 1].v1 && G32(T(a)) == s_chk_words[k];
 }
 
 /* ---- kernel / xam imports that the public headers don't declare (as in ddrplug) ---- */
@@ -153,6 +156,7 @@ LONG  NtCreateFile(PHANDLE handle, DWORD access, DM_OBJATTR *attrs, DM_IOSB *io,
                    DWORD fileAttributes, DWORD share, DWORD disposition, DWORD options);
 LONG  NtReadFile(HANDLE handle, HANDLE event, PVOID apc, PVOID apcContext, DM_IOSB *io,
                  PVOID buffer, DWORD length, PLARGE_INTEGER offset);
+LONG  NtFlushBuffersFile(HANDLE handle, DM_IOSB *io);
 LONG  NtWriteFile(HANDLE handle, HANDLE event, PVOID apc, PVOID apcContext, DM_IOSB *io,
                   PVOID buffer, DWORD length, PLARGE_INTEGER offset);
 LONG  NtQueryInformationFile(HANDLE handle, DM_IOSB *io, PVOID info, DWORD length, DWORD infoClass);
@@ -342,7 +346,9 @@ static void Log(const char *fmt, ...)
     g_lastLine[sizeof g_lastLine - 1] = 0;
     line[n++] = '\r';
     line[n++] = '\n';
-    DbgPrint("[doa4mods] %.*s", n, line);
+#ifdef DOA4_XENIA
+    DbgPrint("[doa4mods] %.*s", n, line);   /* not on a console: it is called from the game's threads */
+#endif
     if (!g_logPath[0]) return;
     /* 0.95: game threads (hooks) only queue the line; the plugin's own thread writes the file
      * (no file I/O and no long waits on game threads; a stuck queue drops the line) */
@@ -383,10 +389,39 @@ static void LogFlush(void)
             at.QuadPart = g_logPos;
             if (NtWriteFile(h, NULL, NULL, NULL, &io, s_ring, len - first, &at) >= 0) g_logPos += len - first;
         }
+        NtFlushBuffersFile(h, &io);      /* 1.25: on the disk now: after a hard crash the last lines were missing */
         NtClose(h);
         s_ringR = w;
     }
     InterlockedExchange(&busy, 0);
+}
+
+/* the end of the last session's log to doa4mods_log_last.txt: a crash is often seen only after the next start.
+ * s_ring is the buffer (nothing is logged yet) */
+static void LogKeepLast(const char *drive)
+{
+    char path[80];
+    HANDLE h;
+    DM_IOSB io;
+    DM_NETINFO net;
+    LARGE_INTEGER at;
+    DWORD n;
+    if (RawOpenPath(g_logPath, GENERIC_READ, 1 /* FILE_OPEN */, &h) < 0) return;
+    memset(&net, 0, sizeof net);
+    at.QuadPart = 0, n = 0;
+    if (NtQueryInformationFile(h, &io, &net, sizeof net, 34) >= 0 && net.EndOfFile.QuadPart > 0) {
+        n = net.EndOfFile.QuadPart > LOG_RING ? LOG_RING : (DWORD)net.EndOfFile.QuadPart;
+        at.QuadPart = net.EndOfFile.QuadPart - n;
+        if (NtReadFile(h, NULL, NULL, NULL, &io, s_ring, n, &at) < 0) n = 0;
+        else n = (DWORD)io.Information;
+    }
+    NtClose(h);
+    _snprintf(path, sizeof path, "%sdoa4mods_log_last.txt", drive);
+    path[sizeof path - 1] = 0;
+    if (!n || n > LOG_RING || RawOpenPath(path, 0x0002, 5 /* FILE_OVERWRITE_IF */, &h) < 0) return;
+    at.QuadPart = 0;
+    NtWriteFile(h, NULL, NULL, NULL, &io, s_ring, n, &at);
+    NtClose(h);
 }
 
 /* returns the drive name the log is on, or NULL */
@@ -405,6 +440,7 @@ static const char *LogStart(void)
         HANDLE h;
         _snprintf(g_logPath, sizeof g_logPath, "%sdoa4mods_log.txt", DRIVES[i]);
         g_logPath[sizeof g_logPath - 1] = 0;
+        LogKeepLast(DRIVES[i]);
         if (RawOpenPath(g_logPath, 0x0002, 5 /* FILE_OVERWRITE_IF */, &h) >= 0) {
             NtClose(h);
             return DRIVE_NAMES[i];
@@ -557,6 +593,10 @@ static BYTE s_retail_costumes[NUM_CHARS];  /* 82C34888 */
 static BYTE v_map[NUM_CHARS][MAX_COSTUME_MAP];
 static BYTE v_hair[NUM_CHARS][MAX_COSTUMES];
 static BYTE v_map_len[NUM_CHARS], v_costumes[NUM_CHARS];
+static BYTE CosCount(DWORD c) { return v_costumes[c]; }
+static BYTE s_cosNew[NUM_CHARS];   /* costumes saved during this character select: last until the next one */
+static BOOL s_opt_tabs = TRUE;     /* costume_tabs = 1: the costumes sorted by game on character select */
+static BOOL s_opt_intro;           /* skip_intro = 1: no movie when the game starts */
 static BYTE s_hid_cos[NUM_CHARS], s_hid_map[NUM_CHARS], s_hid_n[NUM_CHARS];  /* first select costume, first map entry, count */
 static volatile BOOL s_vis_dirty;
 static BYTE s_modded[NUM_CHARS];
@@ -565,7 +605,9 @@ static BYTE s_modded[NUM_CHARS];
 #define REQ_IDLE    0
 #define REQ_PENDING 1
 #define REQ_DONE    2
+#define REQ_FAILED  3   /* a file of the game's archives could not be read: the game reads it itself */
 static volatile DWORD s_req_state, s_req_file, s_req_dest, s_req_size;
+static volatile BOOL s_req_cancel;
 
 static DWORD RoundSector(DWORD n) { return (n + SECTOR - 1) & ~(DWORD)(SECTOR - 1); }
 
@@ -663,11 +705,10 @@ typedef struct Costume {
 static WORD s_look_idx[NUM_CHARS][MAX_COSTUMES];
 static DWORD s_num_looks;
 static BYTE s_look_colors[MAX_LOOKS];  /* 1: own tint/refract, 0: Alpha's retail values */
-static float s_look_tint[MAX_LOOKS][4];
-static float s_look_refract[MAX_LOOKS][4];
-/* read by the CHR_CostumeSetup stub: [(char << 6) + costume] = 1 when a costume of another
+static float (*s_look_tint)[4], (*s_look_refract)[4];  /* MAX_LOOKS, on the heap (the image size limit) */
+/* read by the CHR_CostumeSetup stub: [(char << 7) + costume] = 1 when a costume of another
  * character is drawn with her pass (Alpha herself is recognised by her char id) */
-static BYTE s_look_flag[256 * 64 + 256];
+static BYTE s_look_flag[32 * 128 + 256];
 /* the section of doa4lr.ini a list entry came from (the color editor copies it):
  * s_entry_sec[char][list index] = 1 + index into s_sec_names, 0 = a game costume */
 #define MAX_SECS 2048
@@ -958,7 +999,7 @@ static BOOL AddCostume(const Costume *c)
         if (look) {
             s_look_idx[id][idx] = (WORD)(li + 1);
             if (id != ALPHA_CHAR) {
-                s_look_flag[(id << 6) + idx] = 1;
+                s_look_flag[(id << 7) + idx] = 1;
                 s_look_other = TRUE;
             }
         }
@@ -1093,7 +1134,7 @@ static const char *const GAME_TITLES[61] = {
     "Hayate Remix", "Jann Lee Remix", "Kasumi Remix", "Hitomi Remix", "Lei Fang Remix", "Leon Remix",
     "La Mariposa Remix", "Hayabusa Remix", "Tina Remix", "Tengu Remix", "Zack Remix"};
 #define MAX_SONG_NAMES 128
-static char s_songNameCue[MAX_SONG_NAMES][48], s_songNameVal[MAX_SONG_NAMES][48];
+static char (*s_songNameCue)[48], (*s_songNameVal)[48];   /* MAX_SONG_NAMES each, made with the first one */
 static DWORD s_numSongNames;
 static char s_bgmCue[BGM_SLOTS][48];     /* from [bgm]: the cue name, "" = the game's own */
 static char s_songs[MAX_SONGS][48];      /* the game's 61 (index = id), then the bank's new cues */
@@ -1151,6 +1192,10 @@ static void EnsureBgmIds(void)
 static void SongNameIniKey(const char *key, const char *val)
 {
     if (s_numSongNames >= MAX_SONG_NAMES || !*key || !*val) return;
+    if (!s_songNameCue) {
+        if ((s_songNameCue = (char (*)[48])MemAlloc(MAX_SONG_NAMES * 96)) == NULL) return;
+        s_songNameVal = s_songNameCue + MAX_SONG_NAMES;
+    }
     _snprintf(s_songNameCue[s_numSongNames], 48, "%s", key);
     _snprintf(s_songNameVal[s_numSongNames], 48, "%s", val);
     s_songNameCue[s_numSongNames][47] = s_songNameVal[s_numSongNames][47] = 0;
@@ -1591,8 +1636,10 @@ static void RestoreStageFiles(void)
         s_count_live_n--;
         WriteCode(s_count_live[s_count_live_n], s_count_word[s_count_live_n]);
     }
+    /* 1.19: a free stage keeps the entry's files: its disc files are 16-byte dummies, and a load still going on when
+     * the cursor leaves the entry started over with them (stage MT, then the next entry: the console froze) */
     for (id = 0; id < NUM_STAGE_IDS; id++)
-        for (k = 0; k < 2; k++) G16(G_STAGE_FILES + id * 4 + k * 2) = s_disc_files[id][k];
+        for (k = 0; k < 2 && !IsFreeStage(id); k++) G16(G_STAGE_FILES + id * 4 + k * 2) = s_disc_files[id][k];
 }
 
 /* --- a free stage's own collision (collision = in its entry) ---------------------------
@@ -2252,11 +2299,14 @@ static DWORD BuildCollStart(DWORD at, const CollParams *c, DWORD *w)
 #undef FARCALL
 }
 
+#include "newstage.c"
+
 /* entry i's files into the game's stage file table; every other stage (and RANDOM's
  * pick) loads the disc's. A free stage gets entry i's collision start (or none). */
 static void ApplyStageFiles(DWORD i)
 {
     DWORD id = s_stage_list[i * 16], k;
+    NsReady();
     RestoreStageFiles();
     if (!s_any_files || id >= NUM_STAGE_IDS || s_stage_files[i][0] == FILE_NONE) return;
     for (k = 0; k < 2; k++) G16(G_STAGE_FILES + id * 4 + k * 2) = s_stage_files[i][k];
@@ -2334,6 +2384,13 @@ static void BookStageSize(DWORD e, DWORD which)
 static void PatchStageFiles(void)
 {
     DWORD e, i;
+    if (s_nsCardN) NsCardRects();
+    for (i = 0; i < s_nsCardN && s_nsCardsOn; i++)
+        if (s_nsCard[i].entry < s_num_stages) {
+            BYTE *p = &s_stage_list[s_nsCard[i].entry * 16];
+            p[4] = 0, p[5] = 8, p[6] = 0, p[7] = (BYTE)(NS_RECTS + 2 * i);
+            p[8] = 0, p[9] = 8, p[10] = 0, p[11] = (BYTE)(NS_RECTS + 2 * i + 1);
+        }
     for (e = RETAIL_STAGES; e < s_num_stages; e++) {
         DWORD id = s_stage_list[e * 16];
         if (s_stage_files[e][0] == FILE_NONE) continue;
@@ -2414,6 +2471,7 @@ static void InitStageList(void)
     s_any_event = FALSE;
     s_any_variant = FALSE;
     s_num_stages = RETAIL_STAGES;
+    s_nsN = s_nsCardN = 0;
     s_count_n = s_count_pend_n = 0;
     s_grid_n = s_grid_pend_n = 0;
 }
@@ -2451,9 +2509,31 @@ static BOOL AddStage(const StageEntry *s)
 {
     DWORD k_;
     BOOL own = s->tpr[0] || s->dat[0];
-    long id = StageIdOf(s->stage, own), pic;
+    long id, pic;
     const BYTE *from;
     BYTE *e;
+    if (!_stricmp(s->stage, "NEW")) {           /* 1.11: a stage number of its own (newstage.c) */
+        NsStage *n = NsAdd(s->name, s->tpr, s->dat, s->coll);
+        if (!n) return FALSE;
+        if (s->move_n || s->fence_n || s->debris_n || s->water[0]) Log("[%s] move, fence, debris and water do not work on a new stage - ignored", s->name);
+        s_any_files = s_any_variant = TRUE;
+        if (s_nsKey[NK_SELECT] && s_nsKey[NK_SELECT][0] == '0') return TRUE;
+        if (s_num_stages >= MAX_STAGES) return Log("[%s] more than %d stages", s->name, MAX_STAGES), FALSE;
+        pic = s->picture[0] ? StageId(s->picture) : -1;
+        from = pic >= 0 ? RetailStageEntry((DWORD)pic) : NULL;
+        if (!from) from = RetailStageEntry(0xFF);
+        e = &s_stage_list[s_num_stages * 16];
+        memcpy(e, from, 16);
+        e[0] = NS_IDS[s_nsN - 1], e[1] = (BYTE)(s->tag != 0), e[2] = 0;
+        e[0xC] = e[0xD] = e[0xE] = 0, e[0xF] = 3;
+        strcpy(s_stage_code[s_num_stages], "NEW");
+        s_stage_files[s_num_stages][0] = n->files[0], s_stage_files[s_num_stages][1] = n->files[1];
+        s_move_n[s_num_stages] = 0;
+        NsCardAdd(s->name, s_num_stages);
+        n->entry = s_num_stages++;
+        return TRUE;
+    }
+    id = StageIdOf(s->stage, own);
     if (id < 0) return Log("[%s] no stage %s (codes: DS BO TC MK NY TS CP RN PRO KYO MK2 AQU SAF BRI POL NY2 TS2 KYN DAN RAY HEL BAB TCR KYR;%s)", s->name, s->stage,
                            own ? "" : " with tpr = / dat = also MDL GL1 WAL WL2 LOB ST MT SNW"), FALSE;
     if (s_num_stages >= MAX_STAGES) return Log("[%s] more than %d stages", s->name, MAX_STAGES), FALSE;
@@ -2663,6 +2743,7 @@ static BOOL AddStage(const StageEntry *s)
     Log("[%s] stage %s (id %02X) -> select entry %u%s%s", s->name, s->stage, id, s_num_stages,
         s->tag ? ", tag/team" : "", s->variant >= 0 ? ", story variant" : "");
     if (s->variant >= 0) Log("[%s] variant %d", s->name, (int)s->variant);
+    if (NsCardAdd(s->name, s_num_stages)) s_any_files = TRUE;   /* 1.12: its own name and picture; brings the stage hooks */
     s_num_stages++;
     return TRUE;
 }
@@ -2693,6 +2774,7 @@ static long ParseManifest(char *p, BOOL add)
     long added = 0;
     BOOL have = FALSE, options = FALSE;
     memset(&cur, 0, sizeof cur);
+    memset((void *)s_nsKey, 0, sizeof s_nsKey);
     s_count_pend_n = 0;
     s_grid_pend_n = 0;
     for (;;) {
@@ -2769,6 +2851,7 @@ static long ParseManifest(char *p, BOOL add)
             }
             if (eof) break;
             memset(&cur, 0, sizeof cur);
+    memset((void *)s_nsKey, 0, sizeof s_nsKey);
             s_count_pend_n = 0;
             s_grid_pend_n = 0;
             cur.char_id = -1;
@@ -2813,9 +2896,11 @@ static long ParseManifest(char *p, BOOL add)
                       : !_stricmp(key, "trace")           ? &s_opt_trace
                       : !_stricmp(key, "hidden_costumes") ? &s_opt_hidden
                       : !_stricmp(key, "tag_all_stages")  ? &s_opt_tag_stages
+                      : !_stricmp(key, "costume_tabs")    ? &s_opt_tabs
+                      : !_stricmp(key, "skip_intro")      ? &s_opt_intro
                       : !_stricmp(key, "keep_debris")     ? &s_opt_debris : NULL;
             if (!opt)
-                return Log("[options] unknown key %s (hidden_costumes, tag_all_stages, keep_debris, alpha_select, trace, costume_rows)",
+                return Log("[options] unknown key %s (hidden_costumes, tag_all_stages, keep_debris, alpha_select, trace, costume_rows, costume_tabs, skip_intro)",
                            key), -1;
             if (!ParseBool(val, opt)) return Log("[options] %s must be 0 or 1", key), -1;
             continue;
@@ -2931,6 +3016,7 @@ static long ParseManifest(char *p, BOOL add)
             m->spec[0] = v[2], m->spec[1] = v[3], m->spec[2] = v[4], m->spec[3] = v[5];
             cur.mat_n++;
         }
+        else if (NsIsKey(key, val)) {}          /* 1.11: a new stage's own lines */
         else return Log("%s: unknown key %s", g_ini, key), -1;
     }
     return added;
@@ -3586,6 +3672,38 @@ __declspec(naked) static void Tramp_NtOpen(void)
     }
 }
 
+__declspec(naked) static void Tramp_MovieDone(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 57  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
 __declspec(naked) static void Tramp_CosLabels(void)
 {
     __asm {
@@ -3746,6 +3864,40 @@ __declspec(naked) static void Tramp_PhysFrame(void)
     }
 }
 
+
+__declspec(naked) static void Tramp_SelCostume(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 95  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+
 __declspec(naked) static void Tramp_LoadUpdate(void)
 {
     __asm {
@@ -3841,6 +3993,136 @@ __declspec(naked) static void Tramp_DrawAlpha(void)
         blr
     }
 }
+
+__declspec(naked) static void Tramp_FxPic(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 108   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+__declspec(naked) static void Tramp_FxPicAny(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 109   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+__declspec(naked) static void Tramp_FxPicNext(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 110   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+#ifdef DOA4_TITLE
+__declspec(naked) static void Tramp_GameMain(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 111   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+#endif
 
 __declspec(naked) static void Tramp_VariantSet(void)
 {
@@ -4001,6 +4283,37 @@ __declspec(naked) static void Tramp_StageUpdate(void)
         blr
     }
 }
+__declspec(naked) static void Tramp_ScenePasses(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 15   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
 
 __declspec(naked) static void Tramp_HelRound(void)
 {
@@ -4089,10 +4402,13 @@ static void InstallHook(DWORD func, DWORD hook, DWORD tramp)
     for (i = 0; i < n; i++) WriteCode(tramp + i * 4, w[i]);
 
     /* the entry: r11 is free there (nothing of the function has run yet) */
-    WriteCode(func + 12, BCTR);
-    WriteCode(func + 8, Mtctr(11));
-    WriteCode(func + 4, Ori(11, hook));
-    WriteCode(func + 0, Lis(11, hook));
+    {   /* all four at once, then the cache: no moment with only some of them */
+        volatile DWORD *p = (volatile DWORD *)func;
+        DWORD w0 = Lis(11, hook), w1 = Ori(11, hook), w2 = Mtctr(11);
+        p[3] = BCTR, p[2] = w2, p[1] = w1, p[0] = w0;
+        FlushLine(func);
+        FlushLine(func + 12);
+    }
 }
 
 /* 0.62: a function replaced by the plugin's (nothing of the game's runs): its entry jumps there */
@@ -4112,6 +4428,9 @@ typedef DWORD (*GetSizeFn)(DWORD file);
 typedef void (*FillCountsFn)(DWORD a, DWORD b, DWORD c, BYTE *counts);
 typedef DWORD (*Fn8)(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 
+#ifndef DOA4_TITLE   /* file work: small rather than fast in the DashLaunch build (0xE0000 bytes) */
+#pragma optimize("s", on)
+#endif
 /* --- trace: game threads only append to this ring; the plugin thread writes it out --- */
 #define TRACE_FILE_READ   1  /* a = file, b = dest, c = max size */
 #define TRACE_CHR_REQUEST 2  /* a = player, b = char, c = costume */
@@ -4331,13 +4650,13 @@ static void ReportUnfit(void)
     Log("%s: body %u + extra part %u bytes does not fit (%u for both%s), costume 0 is loaded instead",
         s_files[f - MOD_FILE_BASE].name, s_unfit[1], s_unfit[2], s_unfit[3] ? CAT_BUFFER : MODEL_BUFFER,
         s_unfit[3] ? "" : "; with the part in its own memory: body up to 20447232, part up to 5242880");
-    _snprintf(msg, sizeof msg, "doa4mods: %s is too big, first costume used", s_files[f - MOD_FILE_BASE].name);
+    _snprintf(msg, sizeof msg, "%s is too big. The first costume is used", s_files[f - MOD_FILE_BASE].name);
     msg[sizeof msg - 1] = 0;
     Notify(msg);
     s_unfit[0] = 0;
 }
 
-static DWORD Hook_LoadUpdate(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
+static DWORD LoadUpdateSplit(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
     DWORD r, tbl = 0, sm = 0, sc = 0;
     if (p < 4 && G8(G_LOAD_STATE + p * 0x2C) == 0) {
@@ -4375,6 +4694,9 @@ static DWORD Hook_LoadUpdate(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD 
     if (tbl) G32(tbl) = sm, G32(tbl + 4) = sc;
     return r;
 }
+
+#define G_PROGRAM_LOAD  T(0x830ADC9C)      /* + slot * 0x10: state, .., +3 char, +4 variant, +6 / +7 the loaded ones */
+#define Hook_LoadUpdate LoadUpdateSplit
 
 /* 823FE870 CHR_Request(player, char, costume) */
 static DWORD Hook_ChrRequest(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
@@ -4440,8 +4762,10 @@ static BOOL IsBgmXwb(const DM_OBJATTR *oa)
 
 /* the first few redirected opens go to the log (status 0 = opened) */
 static volatile LONG s_xwbOpenLogs;
+static BOOL s_xwbMods;          /* the mods folder's bgm_stream.xwb was opened */
 static void LogXwbOpen(const char *how, LONG status)
 {
+    if (status >= 0) s_xwbMods = TRUE;
     if (InterlockedIncrement(&s_xwbOpenLogs) <= 4) Log("music: game %s of bgm_stream.xwb -> %s, status %08X", how, s_bgm_xwb, (DWORD)status);
 }
 
@@ -4450,18 +4774,7 @@ static void LogXwbOpen(const char *how, LONG status)
 typedef DWORD (*PlayFn)(DWORD, DWORD, float);
 static DWORD s_lastPlayId = 0xFFFFFFFFu;
 static BOOL s_playHooked;
-static BOOL s_menuSeen;
 static volatile DWORD s_selcmn, s_selcmnPasses;  /* where spSelcmn.xpr was read (the MUSIC label goes in) */
-static int s_soundTraces;
-static void LogChain(const char *what, DWORD v);
-typedef DWORD (*SeFn)(DWORD);
-static DWORD Hook_PlaySe(DWORD id)  /* 0.78 trace: who plays the mode menu's sounds */
-{
-    DWORD r = ((SeFn)Tramp_PlaySe)(id);
-    if (s_menuSeen && s_soundTraces < 40) s_soundTraces++, LogChain("sound", id);
-    return r;
-}
-
 static DWORD Hook_PlaySound(DWORD id, DWORD a, float f)
 {
     DWORD r = ((PlayFn)Tramp_PlaySound)(id, a, f);
@@ -4569,8 +4882,116 @@ static void XeniaHookOpens(void)
 
 /* the bank pair from the mods folder, decided before the game loads its sound banks: the
  * read and size hooks and the file-open thunks go in first (PatchGame, right at the start) */
+#pragma optimize("", on)
+
 static long Hook_ReadStart(DWORD file, DWORD dest, DWORD *size_out, DWORD max_size);
 static DWORD Hook_GetSize(DWORD file);
+static long Hook_ReadPoll(long slot);
+static void Hook_ReadAbort(long slot);
+static void Hook_ReadError(DWORD file);
+/* 1.22: the plugin reads the game's own files too. The game reads them through CRI's library, whose calls wait
+ * with no time limit inside the main thread (closing a file, opening one, a lock its other threads share):
+ * three logs show the main menu stopped for good in there, each time as spSelcmn.xpr (665) was read.
+ * GF_FILES: file number -> {archive, 0, u16 index}. anm.afs (2) stays the game's: an update can replace it
+ * (downcontent:\anm.afs). */
+#define AFS_N 10
+#define AFS_ANM 2
+#define GAME_FILE_N 1640
+static DWORD *s_afsToc[AFS_N], s_afsCount[AFS_N];   /* {offset, size} as in the file (little-endian) */
+static const char *const AFS_NAME[AFS_N] = {"avt.afs", "stg.afs", "anm.afs", "chrone.afs", "chrtwo.afs",
+                                            "chrthree.afs", "cmn.afs", "mot.afs", "snd.afs", "spr.afs"};
+static LONG AfsOpen(DWORD a, HANDLE *h)
+{
+    return DirOpen(DRIVES[NUM_DRIVES - 1], AFS_NAME[a], GENERIC_READ, 1 /* FILE_OPEN */, h);
+}
+static DWORD AfsRead(HANDLE h, DWORD at, void *dest, DWORD size)
+{
+    DM_IOSB io;
+    LARGE_INTEGER o;
+    o.QuadPart = at;
+    io.Information = 0;
+    return NtReadFile(h, NULL, NULL, NULL, &io, dest, size, &o) >= 0 ? io.Information : 0;
+}
+
+/* plugin thread, before the game reads anything */
+static void AfsTables(void)
+{
+    DWORD a, n, all = 0, head[2];
+    for (a = 0; a < AFS_N; a++) {
+        HANDLE h;
+        if (a == AFS_ANM || s_afsToc[a] || g_build != BUILD_REV1 || AfsOpen(a, &h) < 0) continue;
+        if (AfsRead(h, 0, head, 8) == 8 && head[0] == 0x41465300 && (n = _byteswap_ulong(head[1])) != 0 && n <= 0x2000) {
+            DWORD *t = (DWORD *)MemAlloc(n * 8);
+            if (t && AfsRead(h, 8, t, n * 8) == n * 8) {
+                s_afsCount[a] = n;
+                __lwsync();
+                s_afsToc[a] = t;
+                all++;
+            } else {
+                MemFree(t);
+            }
+        }
+        NtClose(h);
+    }
+    if (all) Log("game files: the plugin reads %u of the game's archives", all);
+}
+
+/* where a file of the game is: its archive, or -1 when the game has to read it */
+static int AfsFind(DWORD file, DWORD *at, DWORD *size)
+{
+    DWORD a, i;
+    if (file >= GAME_FILE_N) return -1;
+    a = G8(0x82C3B2E8 + file * 4), i = G16(0x82C3B2E8 + file * 4 + 2);
+    if (a >= AFS_N || !s_afsToc[a] || i >= s_afsCount[a]) return -1;
+    *at = _byteswap_ulong(s_afsToc[a][i * 2]), *size = _byteswap_ulong(s_afsToc[a][i * 2 + 1]);
+    return *size && *size < 0x8000000 && !(*at & 2047) ? (int)a : -1;
+}
+
+/* plugin thread; in parts, so a read the game gives up ends quickly */
+static void ServeGameFile(DWORD file)
+{
+    DWORD at, size, done = 0, n, got;
+    HANDLE h;
+    BOOL ok = TRUE;
+    int a = AfsFind(file, &at, &size);
+    if (a < 0 || AfsOpen(a, &h) < 0) {
+        s_req_state = REQ_FAILED;
+        return;
+    }
+    while (done < size && !s_req_cancel) {
+        n = s_req_size - done > 0x40000 ? 0x40000 : s_req_size - done;
+        got = AfsRead(h, at + done, (BYTE *)s_req_dest + done, n);
+        if (got < n && done + got < size) {
+            ok = FALSE;
+            break;
+        }
+        done += got;
+    }
+    NtClose(h);
+    if (ok && done < s_req_size && !s_req_cancel) memset((BYTE *)s_req_dest + done, 0, s_req_size - done);
+    if (!ok) Log("game file %u: could not be read at %u of %u, the game tries itself", file, done, size);
+    __lwsync();
+    s_req_state = ok ? REQ_DONE : REQ_FAILED;
+}
+
+/* the start of a read last: a read the plugin serves must never reach the game's own poll (1.15: up to 1.14
+ * the poll came after the whole mod list was read, a crash when the game was quicker) */
+static void HookReads(void)
+{
+    AfsTables();
+    InstallHook(T(0x824026E8), (DWORD)Hook_ReadPoll, (DWORD)Tramp_ReadPoll);
+    InstallHook(T(0x82402850), (DWORD)Hook_ReadAbort, (DWORD)Tramp_ReadAbort);
+    InstallHook(T(0x82402910), (DWORD)Hook_ReadError, (DWORD)Tramp_ReadError);
+    InstallHook(T(0x824029F0), (DWORD)Hook_GetSize, (DWORD)Tramp_GetSize);
+    InstallHook(T(0x82402600), (DWORD)Hook_ReadStart, (DWORD)Tramp_ReadStart);
+    /* the game copies its archives to the hard disk's cache and, once done, opens the copies one after another
+     * (82401E40, on the main menu or later), waiting for each with no time limit: a copy that does not open
+     * stops the game for good. The archives in the game's folder stay in use instead */
+    if (CodeIs(0x82401E48, 0x419A0024)) WriteCode(T(0x82401E48), 0x48000024);
+    /* 1.22: so nothing uses the copies, and the thread that makes them (from the start of the game on, with
+     * the same CRI calls and locks as the main thread) is not started: 823852C8 bne -> b */
+    if (CodeIs(0x823852C4, 0x2B090000) && CodeIs(0x823852C8, 0x409A0048)) WriteCode(T(0x823852C8), 0x48000048);
+}
 static BOOL SetupMusic(void)
 {
     WORD id;
@@ -4578,7 +4999,7 @@ static BOOL SetupMusic(void)
     HANDLE h;
     LONG st;
     s_bgm_xsb = 0;
-    s_bgm_served = FALSE;
+    s_bgm_served = s_xwbMods = FALSE;
     if (!FindModsDir() || !FileSize("bgm_stream.xsb", &size)) return FALSE;
     /* the xwb is streamed, never loaded whole: it only has to be there (any size; 0.80 refused
      * one over 256 MB through FileSize's limit) */
@@ -4616,52 +5037,38 @@ static BOOL SetupMusic(void)
     InstallHook(t1, (DWORD)Hook_NtCreate, (DWORD)Tramp_NtCreate);
     InstallHook(t2, (DWORD)Hook_NtOpen, (DWORD)Tramp_NtOpen);
 #endif
-    InstallHook(T(0x82402600), (DWORD)Hook_ReadStart, (DWORD)Tramp_ReadStart);
-    InstallHook(T(0x824029F0), (DWORD)Hook_GetSize, (DWORD)Tramp_GetSize);
+    HookReads();
     if (CodeIs(0x82542038, 0x7D8802A6) && CodeIs(0x82542048, 0x7C7D1B78))
         InstallHook(T(0x82542038), (DWORD)Hook_PlaySound, (DWORD)Tramp_PlaySound), s_playHooked = TRUE;
-    if (CodeIs(0x82543010, 0x7D8802A6) && CodeIs(0x82543024, 0x7C7E1B78))
-        InstallHook(T(0x82543010), (DWORD)Hook_PlaySe, (DWORD)Tramp_PlaySe);
     s_early_hooks = TRUE;
     Log("music: bgm_stream.xsb (%u bytes) and bgm_stream.xwb from the mods folder", s_files[id - MOD_FILE_BASE].size);
     return TRUE;
 }
 
-/* r1 of the caller (naked: no frame of its own) */
-__declspec(naked) static DWORD GetSp(void)
+/* The game opens its 25 streamed banks once, at the end of its sound start (827758F0: {handle, name[0x100]} x 48),
+ * and keeps them open. When it was quicker than the plugin that is its own bgm_stream.xwb, which has none of the
+ * new songs: silence. So before the game reads bgm_stream.xsb (nothing plays yet) its handle is exchanged, on the
+ * game's thread and with the game's own open, which now goes to the mods folder (Hook_NtCreate) */
+#define STREAM_FILES 0x8319FCA0
+typedef HANDLE (*OpenStreamFn)(const char *, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+static void TakeBgmXwb(void)
 {
-    __asm {
-        mr r3, r1
-        blr
-    }
-}
-
-/* 0.76 trace: who loads the mode menu's sprites (to find the menu's item code) */
-
-static void LogChain(const char *what, DWORD v)
-{
-    DWORD sp = GetSp(), next, k, lr[10], n = 0;
-    lr[0] = 0;
-    Log("trace: %s %08X stack %08X", what, v, sp);
-    for (k = 0; k < 14 && n < 10; k++) {  /* any stack: each frame lies above the last, within 64 KB */
-        if (!MmIsAddressValid((void *)sp)) break;
-        next = *(DWORD *)sp;
-        if (next <= sp || next - sp > 0x10000u || (next & 3) || !MmIsAddressValid((void *)(next - 8))) break;
-        sp = next;
-        lr[n] = *(DWORD *)(sp - 8);
-        if (lr[n] >= 0x82000000u && lr[n] < 0x83000000u) n++;
-    }
-    Log("trace: %s %08X from %08X %08X %08X %08X %08X %08X %08X %08X", what, v, n > 0 ? lr[0] : 0, n > 1 ? lr[1] : 0,
-        n > 2 ? lr[2] : 0, n > 3 ? lr[3] : 0, n > 4 ? lr[4] : 0, n > 5 ? lr[5] : 0, n > 6 ? lr[6] : 0, n > 7 ? lr[7] : 0);
-}
-
-static void LogCallers(DWORD file)
-{
-    static BYTE done[3];
-    if (file == 667) s_menuSeen = TRUE;
-    if (file < 665 || file > 667 || done[file - 665]) return;
-    done[file - 665] = 1;
-    LogChain("file read", file);
+    DWORD e = T(STREAM_FILES), k;
+    HANDLE h;
+    if (s_xwbMods || !CodeIs(0x8278F070, 0x7D8802A6)) return;
+    for (k = 0; k < 48 && G32(e); k++, e += 0x104)
+        if (!_stricmp((const char *)(e + 4), "D:\\Sound\\bgm_stream.xwb")) {
+            h = ((OpenStreamFn)T(0x8278F070))((const char *)(e + 4), 0x80000000, 0, 0, 3, 0x60000001, 0);
+            if (h == INVALID_HANDLE_VALUE) return;
+            if (!s_xwbMods) {               /* not from the mods folder after all */
+                NtClose(h);
+                return;
+            }
+            NtClose((HANDLE)G32(e));
+            G32(e) = (DWORD)h;
+            Log("music: the game had opened its own bgm_stream.xwb first, exchanged");
+            return;
+        }
 }
 
 static long Hook_ReadStart(DWORD file, DWORD dest, DWORD *size_out, DWORD max_size)
@@ -4669,19 +5076,22 @@ static long Hook_ReadStart(DWORD file, DWORD dest, DWORD *size_out, DWORD max_si
     DWORD padded, asked;
     file &= 0xFFFF;
     asked = file;
-    if (file == BGM_XSB_FILE && s_bgm_xsb) file = s_bgm_xsb, s_bgm_served = TRUE;
+    if (file == BGM_XSB_FILE && s_bgm_xsb) TakeBgmXwb(), file = s_bgm_xsb, s_bgm_served = TRUE;
     EnsureBgmIds();  /* the game sets its sound list up at some point after start: before a fight's reads */
     Trace(TRACE_FILE_READ, file, dest, max_size, 0);
-    LogCallers(file);
     if (file == 665) s_selcmnPasses = 0, s_selcmn = dest;
     if (file == 667) ClearPending();  /* spModeW.xpr: the mode menu, nothing picked any more */
-    /* fight HUD (spGameW), mode menu (spModeW), stage select: character select is over */
-    if ((file == 664 || file == 667 || file == 677) && s_on_select) SelLeave();
-    if (!IsMod(file)) return ((ReadStartFn)Tramp_ReadStart)(file, dest, size_out, max_size);
-
+    /* fight HUD (spGameW), mode menu (spModeW), stage select: character select is over (694: Settings) */
+    if ((file == 664 || file == 667 || file == 677 || file == 694) && s_on_select) SelLeave();
+    if (!IsMod(file)) {
+        DWORD at, size;
+        if (AfsFind(file, &at, &size) < 0) return ((ReadStartFn)Tramp_ReadStart)(file, dest, size_out, max_size);
+        padded = RoundSector(size);
+    } else {
+        padded = RoundSector(s_files[file - MOD_FILE_BASE].size);
+        if (max_size && padded > max_size) padded = 0;  /* checked at start-up; never expected */
+    }
     if (G32(G_READ_SLOT + 0x20) != 0 || s_req_state != REQ_IDLE) return -1;  /* the one slot is busy */
-    padded = RoundSector(s_files[file - MOD_FILE_BASE].size);
-    if (max_size && padded > max_size) padded = 0;  /* checked at start-up; never expected */
     G32(G_READ_SLOT + 0x00) = 0;
     G8(G_READ_SLOT + 0x08) = 0;
     G16(G_READ_SLOT + 0x0A) = (WORD)asked;  /* the number the game asked for */
@@ -4690,14 +5100,16 @@ static long Hook_ReadStart(DWORD file, DWORD dest, DWORD *size_out, DWORD max_si
     G32(G_READ_SLOT + 0x14) = padded;
     G32(G_READ_SLOT + 0x18) = max_size;
     G32(G_READ_SLOT + 0x1C) = 0;
-    G32(G_READ_SLOT + 0x20) = READ_MARKER;
     if (size_out) *size_out = padded;
 
     s_req_file = file;
     s_req_dest = dest;
     s_req_size = padded;
+    s_req_cancel = FALSE;
     __lwsync();
     s_req_state = padded ? REQ_PENDING : REQ_DONE;
+    __lwsync();
+    G32(G_READ_SLOT + 0x20) = READ_MARKER;   /* last: a poll that sees it also sees the request */
     return 0;
 }
 
@@ -4705,10 +5117,16 @@ static long Hook_ReadStart(DWORD file, DWORD dest, DWORD *size_out, DWORD max_si
 static long Hook_ReadPoll(long slot)
 {
     if (slot < 1 && G32(G_READ_SLOT + 0x20) == READ_MARKER) {
+        BOOL failed;
         if (s_req_state == REQ_PENDING) return 1;
         __lwsync();
+        failed = s_req_state == REQ_FAILED;
         s_req_state = REQ_IDLE;
         G32(G_READ_SLOT + 0x20) = 0;
+        if (failed) {  /* its own read, with its own retries and message */
+            ((ReadStartFn)Tramp_ReadStart)(s_req_file, s_req_dest, NULL, G32(G_READ_SLOT + 0x18));
+            return 1;
+        }
         return 0;
     }
     return ((ReadPollFn)Tramp_ReadPoll)(slot);
@@ -4718,6 +5136,7 @@ static long Hook_ReadPoll(long slot)
 static void Hook_ReadAbort(long slot)
 {
     if (slot == 0 && G32(G_READ_SLOT + 0x20) == READ_MARKER) {
+        s_req_cancel = TRUE;
         while (s_req_state == REQ_PENDING) Sleep(1);  /* the plugin thread is writing into dest */
         s_req_state = REQ_IDLE;
         G32(G_READ_SLOT + 0x14) = 0;
@@ -4741,26 +5160,77 @@ static void Hook_ReadError(DWORD file)
 /* 824029F0: file size in bytes (sectors * 2048) */
 static DWORD Hook_GetSize(DWORD file)
 {
+    DWORD at, size;
     file &= 0xFFFF;
     if (file == BGM_XSB_FILE && s_bgm_xsb) file = s_bgm_xsb;
     if (IsMod(file)) return RoundSector(s_files[file - MOD_FILE_BASE].size);
+    if (AfsFind(file, &at, &size) >= 0) return RoundSector(size);
     return ((GetSizeFn)Tramp_GetSize)(file);
+}
+
+/* where a costume comes from: 0 DOA4 (also when a mod replaces its files), 1 DOA2 Hard*Core, 2 DOA2 Ultimate, 3 DOA3,
+ * 4 a mod (every other section of doa4lr.ini). The Mod Manager's imported models are called doa2_..., doa3_... and doahc_... */
+static DWORD CosGame(DWORD c, DWORD idx)
+{
+    DWORD f = idx < s_list_len[c] ? s_list[c][idx * 4] : FILE_NONE;
+    const char *n;
+    if (idx >= MAX_COSTUMES || !s_entry_sec[c][idx]) return 0;
+    if (!IsMod(f)) return 4;                /* a new look of a costume of the disc */
+    n = s_files[f - MOD_FILE_BASE].name;
+    return _strnicmp(n, "doahc_", 6) == 0 ? 1 : _strnicmp(n, "doa2_", 5) == 0 ? 2 : _strnicmp(n, "doa3_", 5) == 0 ? 3 : 4;
+}
+
+/* the costumes [lo, hi) of cos's game on character select (they stand together), and that game. FALSE:
+ * the character has costumes of one game only, or the option is off */
+static BOOL CosTab(DWORD c, DWORD cos, DWORD n, DWORD *lo, DWORD *hi, DWORD *game)
+{
+    DWORD i, at = 0, first = 0, g = 0, last = 0xFF;
+    BOOL found = FALSE;
+    *lo = 0, *hi = n, *game = 0;
+    if (!s_opt_tabs || c >= NUM_CHARS || !s_modded[c]) return FALSE;
+    if (n > v_costumes[c]) n = v_costumes[c];
+    if (cos >= n) return FALSE;
+    for (i = 0; i < n; i++) {
+        g = CosGame(c, v_map[c][at]);
+        at += v_hair[c][i];
+        if (g != last) {
+            if (found) break;
+            first = i, last = g;
+        }
+        if (i == cos) found = TRUE;
+    }
+    if (!first && i == n) return FALSE;
+    *lo = first, *hi = i, *game = last;
+    return TRUE;
 }
 
 /* the visible tables from the full ones (game thread or start-up, never during character
  * select: its cursor indexes them) and the game pointed at them */
 static void ApplyVisible(void)
 {
-    DWORD c, i;
+    DWORD c, i, k, g, at;
     for (c = 0; c < NUM_CHARS; c++) {
         DWORD hc = s_hid_cos[c], hm = s_hid_map[c], hn = s_opt_hidden ? 0 : s_hid_n[c], n;
         if (!s_modded[c]) continue;
-        for (i = n = 0; i < s_costumes[c]; i++)
-            if (!hn || i < hc || i >= hc + hn) v_hair[c][n++] = s_hair[c][i];
-        v_costumes[c] = (BYTE)n;
-        for (i = n = 0; i < s_map_len[c]; i++)
-            if (!hn || i < hm || i >= hm + hn) v_map[c][n++] = s_map[c][i];
-        v_map_len[c] = (BYTE)n;
+        if (s_opt_tabs) {
+            /* sorted: DOA4, DOA2 Hard*Core, DOA2 Ultimate, DOA3, the mods, what was saved on this character select */
+            DWORD m = 0, old = s_costumes[c] - s_cosNew[c];
+            for (g = n = 0; g < 7; g++)
+                for (i = at = 0; i < s_costumes[c]; at += s_hair[c][i++]) {
+                    if ((hn && i >= hc && i < hc + hn) || (i < old ? CosGame(c, s_map[c][at]) : 5) != g) continue;
+                    v_hair[c][n++] = s_hair[c][i];
+                    for (k = 0; k < s_hair[c][i]; k++) v_map[c][m++] = s_map[c][at + k];
+                }
+            v_costumes[c] = (BYTE)n;
+            v_map_len[c] = (BYTE)m;
+        } else {
+            for (i = n = 0; i < s_costumes[c]; i++)
+                if (!hn || i < hc || i >= hc + hn) v_hair[c][n++] = s_hair[c][i];
+            v_costumes[c] = (BYTE)n;
+            for (i = n = 0; i < s_map_len[c]; i++)
+                if (!hn || i < hm || i >= hm + hn) v_map[c][n++] = s_map[c][i];
+            v_map_len[c] = (BYTE)n;
+        }
         G32(G_CHAR_FILE_TABLE + c * 8 + 4) = (DWORD)s_list[c];
         G32(G_MAP + c * 4) = (DWORD)v_map[c];
         G32(G_HAIR_COUNTS + c * 4) = (DWORD)v_hair[c];
@@ -4783,13 +5253,15 @@ static void Hook_FillCounts(DWORD a, DWORD b, DWORD c, BYTE *counts)
     Trace(TRACE_SELECT_INIT, 0, 0, 0, 0);
     ClearPending();
     /* options switched in the menu: before the select screen reads its tables */
+    for (id = 0; id < NUM_CHARS; id++)
+        if (s_cosNew[id]) s_cosNew[id] = 0, s_vis_dirty = TRUE;
     if (s_vis_dirty) ApplyVisible();
     ApplyAlphaGrid();
     s_on_select = TRUE;
     ((FillCountsFn)Tramp_FillCounts)(a, b, c, counts);
     for (id = 0; id < NUM_CHARS; id++) {
         /* what the character's tables hold: retail (82C34888) plus the plugin's costumes */
-        DWORD retail = G8(G_COSTUME_LIMIT + id), avail = s_modded[id] ? v_costumes[id] : retail;
+        DWORD retail = G8(G_COSTUME_LIMIT + id), avail = s_modded[id] ? CosCount(id) : retail;
         if (counts[id] < retail && !s_modded[id]) continue;  /* not everything unlocked yet: keep */
         /* a character with costumes of the plugin shows all of them, else the added ones
          * (after the retail list) stay out of reach while one retail costume is locked */
@@ -4912,11 +5384,15 @@ static void ServeRead(void)
     DWORD want;
     if (s_req_state != REQ_PENDING) return;
     __lwsync();
+    if (!IsMod(s_req_file)) {
+        ServeGameFile(s_req_file);
+        return;
+    }
     m = &s_files[s_req_file - MOD_FILE_BASE];
     want = m->size;
     if (ReadWhole(m->name, (void *)s_req_dest, want) != want) {
         Log("read of %s failed", m->name);
-        Notify("doa4mods: a costume file failed to load");
+        Notify("A costume could not be loaded");
     }
     memset((BYTE *)s_req_dest + want, 0, s_req_size - want);
     __lwsync();
@@ -5160,6 +5636,7 @@ static void ResetState(void)
     s_numSongNames = 0;
     s_bgmOrigOk = FALSE;
     memset(s_hid_n, 0, sizeof s_hid_n);
+    memset(s_cosNew, 0, sizeof s_cosNew);
     s_vis_dirty = FALSE;
     s_alphaGridOk = FALSE;
     s_stage_list_on = FALSE;
@@ -5252,7 +5729,7 @@ static void LookSync(void)
             chr != G8(G_DRAWN_CHAR + s * 8) || (chr == 5 && cos == 9) || s == s_edLivePlayer)
             continue;   /* (5, 9: the game's own exception) */
         want = 0;
-        if (s_look_flag[(chr << 6) + cos])
+        if (s_look_flag[(chr << 7) + cos])
             for (p = 0; p < 2; p++) {
                 DWORD su = G_FIGHTER_SETUP + p * 0x9C, rec = PartnerRec(p);
                 if (G8(su + 0x60) && G8(su + 0x61) == s && (s < 2 || s_partnerOk)) want = 1;
@@ -5313,6 +5790,85 @@ static BOOL PatchAlphaSparks(void)
     return TRUE;
 }
 
+/* --- Alpha-152's effects on another body (1.25) -----------------------------------------
+ * Her sparks and glows use the pictures 1 - 120 of the body that is loaded (alp01 has 144; its
+ * objects 29 - 33 only carry them). On another body those numbers are not pictures: the game gave
+ * the GPU whatever came next in the file and stood still. Three functions look a picture up, each
+ * for a record (+0 the picture, +8 slot): 82736BA8 first, 82736968 any of 1 - 29, 82737318 the next.
+ * A body without them gets a picture with nothing on it. */
+#define FX_PICTURES 121
+#define G_MODEL_RES     T(0x830B5340)  /* + slot * 4 */
+typedef void (*FxPicFn)(DWORD rec, DWORD first, DWORD last, DWORD ticks, DWORD loop);
+static DWORD s_fxTex[10], s_fxMem;
+
+static void FxPicFix(DWORD rec)
+{
+    DWORD slot = G32(rec + 8), model = slot < 4 ? G32(G_MODEL_RES + slot * 4) : 0, base, user, k;
+    if (!model || !s_fxMem) return;
+    base = G32(G32(model));
+    user = base + G32(base + 0x14);          /* +0x14 how many pictures, +0x18 the first one's entry */
+    if (G32(user + 0x14) >= FX_PICTURES) return;
+    if (!s_fxTex[0]) {
+        const DWORD *own = (const DWORD *)(base + G32(base + G32(user + 0x18) * 16 + 0x14) + 0xC);
+        for (k = 1; k < 4; k++) s_fxTex[k] = own[k];
+        s_fxTex[4] = 0x81000002, s_fxTex[5] = (MmGetPhysicalAddress((PVOID)s_fxMem) & 0xFFFFF000) | 0x54;  /* DXT5, 4 x 4 */
+        s_fxTex[6] = 3 << 13 | 3, s_fxTex[7] = 0xD10, s_fxTex[8] = 0, s_fxTex[9] = 0x200;
+        s_fxTex[0] = own[0];
+    }
+    G32(rec) = (DWORD)s_fxTex;
+}
+static void Hook_FxPic(DWORD rec, DWORD first, DWORD last, DWORD ticks, DWORD loop)
+{
+    ((FxPicFn)Tramp_FxPic)(rec, first, last, ticks, loop);
+    FxPicFix(rec);
+}
+static void Hook_FxPicAny(DWORD rec)
+{
+    ((FxPicFn)Tramp_FxPicAny)(rec, 0, 0, 0, 0);
+    FxPicFix(rec);
+}
+static void Hook_FxPicNext(DWORD rec)
+{
+    ((FxPicFn)Tramp_FxPicNext)(rec, 0, 0, 0, 0);
+    FxPicFix(rec);
+}
+static void InstallFxPics(void)
+{
+    if (!CodeIs(0x82736BA8, 0x81430008) || !CodeIs(0x82736968, 0x7D8802A6) || !CodeIs(0x82737318, 0x8143000C)) {
+        Log("Alpha-152's effects: the code differs, another body for her can stop the game");
+        return;
+    }
+    s_fxMem = (DWORD)XPhysicalAlloc(0x4000, MAXULONG_PTR, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
+    if (!s_fxMem) return;
+    memset((void *)s_fxMem, 0, 0x4000);
+    s_fxTex[0] = 0;
+    InstallHook(T(0x82736BA8), (DWORD)Hook_FxPic, (DWORD)Tramp_FxPic);
+    InstallHook(T(0x82736968), (DWORD)Hook_FxPicAny, (DWORD)Tramp_FxPicAny);
+    InstallHook(T(0x82737318), (DWORD)Hook_FxPicNext, (DWORD)Tramp_FxPicNext);
+}
+
+/* --- cloth of two fighters at once (1.25) ----------------------------------------------
+ * A strip of cloth may not get further than its distance from the next one. With switch 0x10 of a cloth
+ * the strips also keep that distance. The game puts the switch of the cloth it works on into 82FE0554, one
+ * place for both fighters, and both are worked out at the same time: the cloth of one fighter could get the
+ * switch of the other's. The step function 8233D648 now calls a copy of the distance function (82335FE0,
+ * 51 words, no call in it) that reads the switch from the cloth itself (r28 there). */
+#define APART_REV1 0x8288E888  /* in 8288E558: after the look stubs, before 8288E958 */
+static void PatchClothApart(void)
+{
+    static const DWORD CALL[3] = {0x8233E328, 0x8233E388, 0x8233E3DC};
+    DWORD at = T(APART_REV1), from = T(0x82335FE0), k;
+    for (k = 0; k < 3; k++)
+        if ((G32(T(CALL[k])) & 0xFC000003) != 0x48000001 || ((T(CALL[k]) + (G32(T(CALL[k])) & 0x03FFFFFC) - from) & 0x03FFFFFC)) return;
+    if (!CodeIs(APART_REV1, 0x48000008) || !CodeIs(0x82335FF4, 0x3D6082FE) || !CodeIs(0x82336008, 0x816B0554) ||
+        !CodeIs(0x8233600C, 0x2F0B0000) || !CodeIs(0x823360A8, 0x4E800020))
+        return;
+    for (k = 0; k < 51; k++) WriteCode(at + k * 4, G32(from + k * 4));
+    WriteCode(at + 0x14, 0x817C000C);   /* lwz r11, 0xC(r28): the cloth's switches */
+    WriteCode(at + 0x28, 0x556B06F6);   /* rlwinm r11, r11, 0, 27, 27: 0x10 */
+    for (k = 0; k < 3; k++) WriteCode(T(CALL[k]), Branch(T(CALL[k]), at) | 1);
+}
+
 /* --- costume labels past COS. 10 (0.39) -----------------------------------------------
  * The select screen's costume list (82528190) draws row n with sprite 0x7B + n of its
  * sprite package (add r11, r31, r27 at 82528348; r27 = 0x6007B). The package holds
@@ -5331,6 +5887,8 @@ static BOOL PatchAlphaSparks(void)
  * 82528240) and ends after the last (stub at 825283B0); its y still starts at the top, the
  * cursor test and the label use the real costume number. */
 static volatile DWORD s_cos_cur, s_cos_end;
+typedef struct TabName { float x; DWORD game, tick; BOOL picking; } TabName;
+static TabName s_tabName[4];
 #define COSROW_STUB_REV1 0x8288E970  /* 7 words up to the sparks stub */
 
 /* COS. 11 and on (0.98): the plugin builds these plates from the game's own COS. 10 plate and the
@@ -5445,27 +6003,70 @@ static void CosLabelsBuild(void)
 
 static DWORD Hook_CosLabels(DWORD a, DWORD panel, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
-    DWORD chr = G8(panel + 0x1D), pl = G8(panel + 8), n = 1, v = s_opt_cos_rows, first;
+    DWORD chr = G8(panel + 0x1D), pl = G8(panel + 8), n = 1, v = s_opt_cos_rows, first, lo, hi, game, r, all;
+    BOOL tab;
     long cur = (long)G32(panel + 0x2C);
     if (chr <= 0x18 && pl < 4) n = G8(T(0x83103000) + pl * 0x19 + chr);
+    all = n;
     CosLabelsBuild();
     if (cur < 0) cur = 0;
     first = pl < 4 ? s_cos_first[pl] : 0;
-    if (n <= v) {
-        first = 0;
+    tab = CosTab(chr, (DWORD)cur, n, &lo, &hi, &game);   /* 1.19: only the costumes of one game */
+    if (hi - lo <= v) {
+        first = lo;
     } else {
         if ((DWORD)cur < first) first = (DWORD)cur;
         if ((DWORD)cur >= first + v) first = (DWORD)cur - v + 1;
-        if (first > n - v) first = n - v;
+        if (first < lo) first = lo;
+        if (first > hi - v) first = hi - v;
     }
     if (pl < 4) s_cos_first[pl] = first;
     s_cos_cur = first;
-    s_cos_end = first + v < n ? first + v : n;
-    return ((Fn8)Tramp_CosLabels)(a, panel, c, d, e, f, g, h);
+    s_cos_end = first + v < hi ? first + v : hi;
+    if (n != all) G8(T(0x83103000) + pl * 0x19 + chr) = (BYTE)n;      /* the game's loop goes up to it */
+    r = ((Fn8)Tramp_CosLabels)(a, panel, c, d, e, f, g, h);
+    if (n != all) G8(T(0x83103000) + pl * 0x19 + chr) = (BYTE)all;
+    if (tab && pl < 4) {   /* its name over the list (TabsDraw); 8309A2A8 = the x of the list's sprites */
+        TabName *t = &s_tabName[pl];
+        t->x = *(volatile float *)T(0x8309A2A8), t->game = game, t->picking = G32(panel) == 2, t->tick = GetTickCount();
+    }
+    return r;
 }
 
 static DWORD LisHa(DWORD r, DWORD addr) { return 0x3C000000 | r << 21 | ((addr + 0x8000) >> 16); }
 static DWORD LwzLo(DWORD r, DWORD addr) { return 0x80000000 | r << 21 | r << 16 | (addr & 0xFFFF); }
+
+/* 1.19 skip_intro. 82403518 plays the Team Ninja movie (0x12 ninja_vi_hd.sfd) when the game starts: 8242A168
+ * starts it, 8242A3A8 = 1 once it ended (asked after every frame, back at 824035AC), 8242A0F0 stops it. No button
+ * is asked there. Story endings end early the same way (824048CC: a button, then 8242A0F0). */
+void *_ReturnAddress(void);
+#pragma intrinsic(_ReturnAddress)
+static BOOL s_introOk;
+static DWORD Hook_MovieDone(void)
+{
+    DWORD at = (DWORD)_ReturnAddress(), r = ((DWORD (*)(void))Tramp_MovieDone)();
+    return !r && s_opt_intro && at == T(0x824035AC) ? 1 : r;
+}
+
+static DWORD Hook_SelCostume(DWORD a, DWORD menu, DWORD cursor, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h);
+static void InstallTabs(void)
+{
+    static const ExpectedCode want[3] = {
+        {0x8242A3A8, {0x7D8802A6, 0x9181FFF8, 0xFBE1FFF0, 0x9421FFA0}},
+        {0x82525200, {0x7D8802A6, 0x484DDBF1, 0x9421FF70, 0x7CBE2B78}},
+        {0x824035A0, {0x396B0001, 0x917F69F0, 0x48026E01, 0x2F030000}}};
+    BOOL ok[3];
+    DWORD i, k;
+    for (i = 0; i < 3; i++)
+        for (ok[i] = TRUE, k = 0; k < 4; k++)
+            if (!CodeIs(want[i].addr + k * 4, want[i].words[k])) ok[i] = FALSE;
+    s_introOk = ok[0] && ok[2];
+    if (s_introOk) InstallHook(T(0x8242A3A8), (DWORD)Hook_MovieDone, (DWORD)Tramp_MovieDone);
+    if (ok[1]) InstallHook(T(0x82525200), (DWORD)Hook_SelCostume, (DWORD)Tramp_SelCostume);
+    else s_opt_tabs = FALSE;
+    Log("intro movie: %s; costumes sorted by game: %s", !s_introOk ? "code differs" : s_opt_intro ? "skipped" : "plays",
+        !ok[1] ? "code differs" : s_opt_tabs ? "on" : "off");
+}
 
 static BOOL PatchCostumeRows(void)
 {
@@ -5552,7 +6153,6 @@ static BOOL PatchCostumeLabels(void)
 #define ALPHA_HDRS_LEN  (0x830C60B4 - 0x830C5C48)
 #define G_VIEWPORT      T(0x83579C2C)  /* x, y, w, h, min z, max z */
 #define G_DEVICE        T(0x83579C64)
-#define G_MODEL_RES     T(0x830B5340)  /* + slot * 4 */
 #define G_PROGRAM_LOAD  T(0x830ADC9C)  /* + slot * 0x10: state, +6 / +7 char and variant loaded (1.0 - 1.5
                                         * read the state 4 bytes too early: another record's bytes) */
 #define G_FRONT_BUFFERS T(0x8357A138)  /* the frame's two buffers (textures), index 8357A140 */
@@ -5900,7 +6500,7 @@ static void InstallSelAlpha(void)
     for (k = 0; k < 4; k++)
         if (!CodeIs(0x8252AE70 + k * 4, upd[k]) || !CodeIs(0x82411948 + k * 4, drw[k]) ||
             !CodeIs(0x82354DB0 + k * 4, eff[k])) {
-            Log("select Alpha draw: select code differs, Alpha looks stay hidden there");
+            Log("select Alpha draw: code differs");
             return;
         }
     if (!s_draw_alpha_hooked) {
@@ -5912,12 +6512,13 @@ static void InstallSelAlpha(void)
     InstallHook(T(0x82411948), (DWORD)Hook_SelDraw, (DWORD)Tramp_SelDraw);
     InstallHook(T(0x82354DB0), (DWORD)Hook_EffUpdate, (DWORD)Tramp_EffUpdate);
     s_sel_on = TRUE;
-    Log("select Alpha draw: on (clean target headers %s)", s_hdrs_ok ? "saved" : "NOT saved: only if no fight built them");
+    Log("select Alpha draw: on (clean target headers %s)", s_hdrs_ok ? "saved" : "NOT saved");
 }
 
 #ifndef DOA4_TITLE   /* the menus: small rather than fast in the DashLaunch build (0xE0000 bytes) */
 #pragma optimize("s", on)
 #endif
+#include "fire.c"
 #include "menu.c"
 #pragma optimize("", on)
 
@@ -5945,14 +6546,15 @@ static BOOL InstallLookStubs(void)
         n = 0;
         w[n++] = Cmplwi6(s->reg, 0x10);          /* Alpha herself */
         if (s->kind == 0) {
-            /* r6 = slot < 2 ? s_look_flag[(char << 6) + costume] : 0 */
+            /* r6 = slot < 2 ? s_look_flag[(char << 7) + costume] : 0 */
             w[n++] = 0;                          /* beq -> back, set below */
             w[n++] = 0x38C00000;                 /* li r6, 0 */
             w[n++] = Cmplwi6(31, 1);             /* cmplwi cr6, r31, 1 */
             w[n++] = 0;                          /* bgt -> test, set below */
             w[n++] = 0x3D800000 | (table >> 16); /* lis r12, table@h */
             w[n++] = 0x618C0000 | (table & 0xFFFF);  /* ori r12, r12, table@l */
-            w[n++] = 0x554634B2;                 /* rlwinm r6, r10, 6, 18, 25: (char & 0xFF) << 6 */
+            w[n++] = 0x55463D30;                 /* rlwinm r6, r10, 7, 20, 24: (char & 31) << 7. 1.20: was << 6, so costume 65 of a
+                                                  * character with many (Kasumi) gave the next one (Gen Fu) the look */
             w[n++] = 0x7CC63A14;                 /* add r6, r6, r7 (costume) */
             w[n++] = 0x7CCC30AE;                 /* lbzx r6, r12, r6 */
             w[n++] = Cmplwi6(6, 1);              /* test: cmplwi cr6, r6, 1 */
@@ -6079,6 +6681,7 @@ static const DWORD STAGE_SITES[][2] = {
 };
 
 static BYTE s_stage_tag_orig[MAX_STAGES];
+static DWORD s_stage_label[MAX_STAGES];   /* each entry's own name picture (+8) */
 
 /* tag_all_stages: every stage in tag/team, or each one's own flag (any time but on stage
  * select: the list is read when it opens) */
@@ -6096,7 +6699,7 @@ static BOOL PatchStageList(void)
     for (i = 0; i < sizeof STAGE_SITES / sizeof STAGE_SITES[0]; i++)
         if (!CodeIs(STAGE_SITES[i][0], STAGE_SITES[i][1]))
             return Log("stages: code at %08X differs, stage list not changed", T(STAGE_SITES[i][0])), FALSE;
-    for (i = 0; i < n && i < MAX_STAGES; i++) s_stage_tag_orig[i] = s_stage_list[i * 16 + 1];
+    for (i = 0; i < n && i < MAX_STAGES; i++) s_stage_tag_orig[i] = s_stage_list[i * 16 + 1], s_stage_label[i] = *(DWORD *)&s_stage_list[i * 16 + 8];
     s_stage_list_on = TRUE;
     ApplyTagStages();
     /* select setup and tag/team filter */
@@ -6133,6 +6736,19 @@ static long HoveredEntry(void)
         if (seen == want) return (long)i;
     }
     return 0;
+}
+
+/* 1.14: the select screen looks its big name up by stage number (82538438: the first shown entry with it), so
+ * entries of the same stage all showed the first one's: that one gets the name of the entry under the cursor */
+static void StageLabel(DWORD i)
+{
+    DWORD k;
+    for (k = 0; k < s_num_stages; k++) {
+        BYTE *e = &s_stage_list[k * 16];
+        if (e[0] != s_stage_list[i * 16] || !*(DWORD *)(e + 0xC)) continue;
+        *(DWORD *)(e + 8) = s_stage_label[i];
+        return;
+    }
 }
 
 /* everything an entry changes about its stage, to compare two entries */
@@ -6300,6 +6916,20 @@ static void Hook_StageUpdate(DWORD slot)
     ((Fn1)Tramp_StageUpdate)(slot);
 }
 
+/* 82472ED8, the passes over the finished 3D scene. With an Alpha-152 look in the fight the scene is saved to a
+ * texture first and the target is a new, empty one (831A7ABC). The scene comes back only if a pass is asked for
+ * (831A62A0 is not 0). Most stages ask in their draw (82472DA8 queues bit 0x100), but MT, WAL, SNW and the other
+ * stages the game never uses do not: everything but her stayed black. So the hook asks for them, with the same bit. */
+static DWORD Hook_ScenePasses(DWORD view)
+{
+    DWORD want = T(0x831A62A0), r;
+    BOOL add = !view && G32(T(0x831A7ABC)) && !G32(want);
+    if (add) G32(want) = 0x100;
+    r = ((Fn1)Tramp_ScenePasses)(view);
+    if (add) G32(want) = 0;
+    return r;
+}
+
 /* 8252C2A8 (only called by stage select) shows a stage in the preview: loads it into the
  * free slot, or re-inits the slot already holding it, unless it is the one on screen
  * (83103677, with 8310367B == 1). The hovered entry's variant / story state is made
@@ -6311,6 +6941,7 @@ static DWORD Hook_StagePreview(DWORD stage)
     stage &= 0xFF;
     if (i >= 0 && s_stage_list[i * 16] == stage) {
         DWORD key = EntryKey((DWORD)i);
+        StageLabel((DWORD)i);
         SetPending((DWORD)i);
         ApplyStageFiles((DWORD)i);
         if (s_story_on) UpdateStoryShadows();
@@ -6447,6 +7078,11 @@ static void InstallNextBgm(void)
     WriteCode(at + 0, Lis(11, (DWORD)NextBgm));
 }
 
+#if defined DOA4_XENIA || defined DOA4_TITLE
+#define GAME_WAITS               /* the game's main thread is in DllMain, before the game's own code runs */
+#endif
+static volatile LONG s_patched;  /* PatchGame is through: DllMain may return, the game may start */
+
 /* returns the number of costumes added, 0 when nothing was patched */
 static long PatchGame(void)
 {
@@ -6465,6 +7101,7 @@ static long PatchGame(void)
         _snprintf(msg, sizeof msg, "doa4mods: %s", g_lastLine);
         msg[sizeof msg - 1] = 0;
         Log("nothing patched");
+        s_patched = 1;           /* (Notify asks the loader, which the waiting game thread may hold) */
         Notify(msg);
         ResetState();
         return 0;
@@ -6473,7 +7110,7 @@ static long PatchGame(void)
     LoadSongs(s_bgm_xsb != 0);
     ApplyBgm();
     InstallNextBgm();
-    if (!s_early_hooks) InstallHook(T(0x82402600), (DWORD)Hook_ReadStart, (DWORD)Tramp_ReadStart);
+    if (!s_early_hooks) HookReads();
     s_game_sizes_ok = TRUE;
     for (c = 0; c < NUM_CHARS && !s_split_char[c]; c++) {}
     if (c < NUM_CHARS) {
@@ -6484,14 +7121,12 @@ static long PatchGame(void)
         if (ok) InstallHook(T(0x823FE150), (DWORD)Hook_LoadUpdate, (DWORD)Tramp_LoadUpdate);
         else Log("CHR_LoadUpdate differs: costumes that need a moved split may not load right");
     }
-    InstallHook(T(0x824026E8), (DWORD)Hook_ReadPoll, (DWORD)Tramp_ReadPoll);
-    InstallHook(T(0x82402850), (DWORD)Hook_ReadAbort, (DWORD)Tramp_ReadAbort);
-    InstallHook(T(0x82402910), (DWORD)Hook_ReadError, (DWORD)Tramp_ReadError);
-    if (!s_early_hooks) InstallHook(T(0x824029F0), (DWORD)Hook_GetSize, (DWORD)Tramp_GetSize);
     InstallHook(T(0x82525E80), (DWORD)Hook_FillCounts, (DWORD)Tramp_FillCounts);
 
     PatchCostumeLabels();
     PatchAlphaSparks();
+    InstallFxPics();
+    PatchClothApart();
     {
         BOOL ok = TRUE;
         for (i = 0; i < sizeof TRACE_CODE / sizeof TRACE_CODE[0]; i++)
@@ -6503,7 +7138,7 @@ static long PatchGame(void)
             if (CodeIs(0x82550B80, 0x7D8802A6) && CodeIs(0x82550B84, 0x9181FFF8) && CodeIs(0x82550B88, 0xFBE1FFF0) &&
                 CodeIs(0x82550B8C, 0x9421FFA0))
                 InstallHook(T(0x82550B80), (DWORD)Hook_VariantSet, (DWORD)Tramp_VariantSet);
-            if (s_opt_trace) Log("trace on: file reads and character requests are logged");
+            if (s_opt_trace) Log("trace on");
         } else {
             Log("trace: CHR_Request code differs, only file reads are logged");
         }
@@ -6568,6 +7203,9 @@ static long PatchGame(void)
         }
     }
     CheckDebrisCode();
+    if (CodeIs(0x82472ED8, 0x7D8802A6) && CodeIs(0x82472EE0, 0x9421FF50) && CodeIs(0x82472F1C, 0x419A0018))
+        InstallHook(T(0x82472ED8), (DWORD)Hook_ScenePasses, (DWORD)Tramp_ScenePasses);
+    else Log("the passes over the scene differ");
     if (s_opt_debris) PatchDebris();
     /* the stubs read each slot's Alpha flag: the editor sets it live on any costume */
     if (!InstallLookStubs()) {
@@ -6585,19 +7223,32 @@ static long PatchGame(void)
             s_draw_alpha_hooked = TRUE;
             if (i < s_num_looks) Log("Alpha-152 look colors per costume: on");
         } else {
-            Log("CHR_DrawAlpha152 code differs: Alpha-look costumes keep Alpha's retail colors");
+            Log("CHR_DrawAlpha152 code differs");
         }
     }
     InstallSelAlpha();
+    InstallTabs();
+    FireStart();
     MenuInstall();
     ApplyVisible();
     Log("hooks installed, %d costume(s) added", added);
     return added;
 }
 
-#ifdef DOA4_XENIA
-static volatile LONG s_patched;  /* PatchGame is through: DllMain may return, the game may start */
-#endif
+/* "doa4mods 1.25: 79 costumes, 14 stages, 36 songs added", without the parts that are 0 */
+static void AddedText(char *to, DWORD size, long costumes)
+{
+    static const char *const WHAT[3] = {"costume", "stage", "song"};
+    DWORD n[3], i, at = _snprintf(to, size, "doa4mods " PLUGIN_VERSION), first = at;
+    n[0] = costumes > 0 ? costumes : 0;
+    n[1] = s_num_stages > RETAIL_STAGES ? s_num_stages - RETAIL_STAGES : 0;
+    n[2] = s_bgm_xsb && s_numSongs > 61 ? s_numSongs - 61 : 0;
+    for (i = 0; i < 3; i++)
+        if (n[i]) at += _snprintf(to + at, size - at, "%s %u %s%s", at == first ? ":" : ",", n[i], WHAT[i], n[i] == 1 ? "" : "s");
+    strcpy(to + at, at == first ? " is on" : " added");
+}
+
+static void KeepCrashFilter(void);
 static DWORD WINAPI MainThread(LPVOID param)
 {
     BOOL inGame = FALSE, done = FALSE, ignored = FALSE;
@@ -6605,6 +7256,8 @@ static DWORD WINAPI MainThread(LPVOID param)
     (void)param;
     /* big tables on the heap: the plugin image must end before RB3ELoader (0x91C60000) */
     s_files = (ModFile *)MemAlloc(MAX_MOD_FILES * sizeof *s_files);
+    s_look_tint = (float (*)[4])MemAlloc(MAX_LOOKS * sizeof *s_look_tint);
+    s_look_refract = (float (*)[4])MemAlloc(MAX_LOOKS * sizeof *s_look_refract);
     s_mp = (MatPart *)MemAlloc(MAX_MAT_PARTS * sizeof *s_mp);
     s_touch = (MatTouch (*)[MAT_TOUCH])MemAlloc(4 * MAT_TOUCH * sizeof(MatTouch));
     s_fences = (FenceParams (*)[30])MemAlloc(MAX_STAGES * 30 * sizeof(FenceParams));
@@ -6612,7 +7265,10 @@ static DWORD WINAPI MainThread(LPVOID param)
     s_sec_names = (char (*)[48])MemAlloc(MAX_SECS * 48);
     s_moves = (MoveParams (*)[16])MemAlloc(MAX_STAGES * 16 * sizeof(MoveParams));
     s_saveMat = (MatLine *)MemAlloc(MAX_MAT_PARTS * sizeof *s_saveMat);
-    if (!s_saveMat || !s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves) return 0;
+    if (!s_saveMat || !s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves || !s_look_tint || !s_look_refract) {
+        s_patched = 1;
+        return 0;
+    }
     memset(s_moves, 0, MAX_STAGES * 16 * sizeof(MoveParams));
     memset(s_sec_names, 0, MAX_SECS * 48);
     memset(s_fences, 0, MAX_STAGES * 30 * sizeof(FenceParams));
@@ -6631,6 +7287,7 @@ static DWORD WINAPI MainThread(LPVOID param)
                     const char *drive = LogStart();
                     Log("doa4mods " PLUGIN_VERSION ": DOA4 started, log on %s (%s)", drive ? drive : "none", LOADED_BY);
                 }
+                KeepCrashFilter();       /* a crash while the game starts is logged too */
             }
             if (!done && !MmIsAddressValid((PVOID)(0x834u << 20))) {
                 /* a build whose image ends before 834 << 20 (the E3 2005 demo, 0x1190000):
@@ -6650,18 +7307,11 @@ static DWORD WINAPI MainThread(LPVOID param)
                 if (b < NUM_BUILDS) {
                     char msg[96];
                     long added = PatchGame();
-#ifdef DOA4_XENIA
                     LogFlush();
                     __lwsync();
                     s_patched = 1;
-#endif
-                    if (added > 0 || s_opt_alpha || s_opt_trace || s_opt_tag_stages || s_opt_debris || s_num_stages > RETAIL_STAGES) {
-                        _snprintf(msg, sizeof msg, "doa4mods: %d costume(s), %d stage(s)%s%s", added,
-                                  (int)(s_num_stages > RETAIL_STAGES ? s_num_stages - RETAIL_STAGES : 0),
-                                  s_opt_alpha ? ", Alpha-152" : "", s_opt_trace ? ", trace on" : "");
-                        msg[sizeof msg - 1] = 0;
-                        Notify(msg);
-                    }
+                    AddedText(msg, sizeof msg, added);
+                    Notify(msg);
                     done = TRUE;
                 } else if (GetTickCount() - waitStart > 10000) {
                     Log("code or tables match no known DOA4 build - nothing patched");
@@ -6675,6 +7325,7 @@ static DWORD WINAPI MainThread(LPVOID param)
                     done = TRUE;
                 }
             }
+            s_patched = 1;               /* also when nothing fits: the game goes on */
             KeepCrashFilter();           /* again each pass: the game may set its own */
             ServeRead();
             ReportUnfit();
@@ -6724,6 +7375,8 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
             Log("CRASH: caller %u: %08X", i, G32(fp - 8));
         }
         LogFlush();
+        FlushTrace();                    /* what the game asked for just before */
+        LogFlush();
     }
     return s_prevFilter ? s_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -6737,6 +7390,37 @@ static void KeepCrashFilter(void)
 static void KeepCrashFilter(void) {}
 #endif
 
+#ifdef GAME_WAITS
+/* every hook has to be in before the game starts. Xenia compiles each game function when it first runs and never
+ * looks at its words again; on a console (1.15) the game ran while its code was being changed, a random crash at
+ * the start. 12 s at most: then as before */
+static void WaitPatched(void)
+{
+    DWORD k, t0 = GetTickCount();
+    for (k = 0; k < 1200 && !s_patched; k++) Sleep(10);
+    Log("the game waited %u ms for the plugin%s", GetTickCount() - t0, s_patched ? "" : " and starts without it");
+}
+#endif
+#ifdef DOA4_TITLE
+/* The patched default.xex loads this file right before the game's main. Up to 1.25 DllMain itself waited, but the
+ * system's loader is locked until DllMain returns and the plugin's thread did not get past it: it only started
+ * after the 12 s, together with the game (no "the game waited" line in any log). Now main waits */
+#define GAME_MAIN 0x824F41E0
+typedef void (*GameMainFn)(DWORD, DWORD, DWORD);
+static void Hook_GameMain(DWORD a, DWORD b, DWORD c)
+{
+    WaitPatched();
+    ((GameMainFn)Tramp_GameMain)(a, b, c);
+}
+static BOOL MainWaits(void)     /* Rev 1 only, like the patched default.xex */
+{
+    if (!MmIsAddressValid((PVOID)GAME_MAIN) || G32(GAME_MAIN) != 0x7D8802A6 || G32(GAME_MAIN + 4) != 0x9181FFF8 ||
+        G32(GAME_MAIN + 8) != 0x9421FFA0 || G32(GAME_MAIN + 12) != 0x48000025) return FALSE;
+    InstallHook(GAME_MAIN, (DWORD)Hook_GameMain, (DWORD)Tramp_GameMain);
+    return TRUE;
+}
+#endif
+
 BOOL APIENTRY DllMain(HANDLE module, DWORD reason, LPVOID reserved)
 {
     s_module = module;
@@ -6744,18 +7428,18 @@ BOOL APIENTRY DllMain(HANDLE module, DWORD reason, LPVOID reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         HANDLE th;
         DWORD id;
+#ifdef DOA4_TITLE
+        BOOL waits = MainWaits();
+#endif
         /* THREAD_FLAGS: system thread (DashLaunch) or the game's own (patched default.xex) */
         if (ExCreateThread(&th, 0, &id, (PVOID)XapiThreadStartup, MainThread, NULL, THREAD_FLAGS | CREATE_SUSPENDED) == 0) {
             XSetThreadProcessor(th, 4);
             ResumeThread(th);
             CloseHandle(th);
-#ifdef DOA4_XENIA
-            /* Xenia compiles each game function when it first runs and never looks at its words
-             * again: every hook has to be in before the game starts (12 s at most) */
-            {
-                DWORD k;
-                for (k = 0; k < 1200 && !s_patched; k++) Sleep(10);
-            }
+#ifdef DOA4_TITLE
+            if (!waits) WaitPatched();
+#elif defined GAME_WAITS
+            WaitPatched();
 #endif
         }
     }
