@@ -4,6 +4,8 @@
 
 - **Costume limits:** a costume and its head can use up to 20 MB together. If they are larger, the head gets its own memory when the console has enough free. If that is not possible, the first costume loads instead.
 - **Restart needed:** changes in the Mods menu only appear after you restart the game. Stage files are deleted at the next start.
+- **Alpha-152:** a model made for another fighter can crash the game when it is added to Alpha-152. Add it to its own fighter and use the Alpha Editor there instead.
+- **Imported costumes:** they were converted automatically, so some may still have small errors. Please report them with the name of the costume.
 - **Xenia:** some settings may also need a restart.
 
 ## Missing on the original release and Title Update 1
@@ -21,5 +23,3 @@ These only work on Rev 1 for now:
 
 - Pick NPC models from a menu in the game. For now they have to be added in `doa4lr.ini`.
 - Watch Story mode cutscenes from Photo Mode. For now you can only choose the chapter that Story mode starts with.
-- Find out how the game animates some textures, so mods can use it.
-- Make room for new features. The DashLaunch version is already at its size limit.
