@@ -1,5 +1,25 @@
 # Changes
 
+## 1.26
+- Fixed random crashes when the game starts or when you press Start.
+- Fixed added songs staying silent on some starts of the game.
+- Fixed a freeze when going back to the main menu.
+- The costume list can be sorted by game: DOA4, DOA2 Hard*Core, DOA2 Ultimate and DOA3. Press left or right to change the list. You can turn it off in Settings > Game > Others.
+- New setting to skip the intro movie.
+- The notification at the start shows how many costumes, stages and songs were added.
+- Added stages can have their own name and picture.
+- The Mods menu finds the head of a downloaded costume, whatever its file name is. It also says when a costume has no other heads.
+- Mod manager: import costumes and story characters from your own copy of DOA2 Ultimate, DOA3 or DOA2 Hard*Core. You can use the disc image, the game folder or single files.
+- Mod manager: import, rename and give a picture to stages. The original stages have their own page, where you can export them or edit their textures and shine.
+- Mod manager: select several costumes to remove them or give them to another fighter.
+- Mod manager: Move Up and Move Down change the order of costumes and stages.
+- Mod manager: fixed Lei Fang's doubled dress and the glasses that never came off in the preview. Tina's hat and Brad Wong's straw hat are shown too.
+- Zack's alien and fire costumes from the older games keep their taunt effects. The blue fire is new and still needs testing.
+- Fixed a crash when Alpha-152 wears a costume that was not made for her.
+- Fixed loose cloth stretching across the screen when two fighters have moving clothes.
+- If the game crashes, `doa4mods_log.txt` now keeps the last lines.
+
+
 ## 1.9
 - The plugin and the mod manager can now update themselves.
 - New small window in the main menu with your version, your type of installation and the list of changes. Press Y to open the update window.
