@@ -57,7 +57,7 @@ Never upload `private.pem`. Anyone who has it can make updates that the plugin a
 
 1. Change `PLUGIN_VERSION` in `src/doa4mods.c` and `VERSION` in `manager/modmanager/updater.py`, and add the changes to `CHANGELOG.md`.
 2. Build, then make the `update` folder.
-3. Publish a release. Its tag must be the version, such as `v1.9`, and the manager's file must be called `DOA4ModManager.zip`.
+3. Publish a release. Its tag must be the version, such as `v1.25`, and the manager's file must be called `DOA4ModManager.zip`.
 4. Upload `CHANGELOG.md` and the whole `update` folder to the repo. From then on, the plugin offers the new version.
 
 ## Mod manager
