@@ -132,6 +132,8 @@ picture = MK
 | `picture` | The stage whose picture and name are shown on the stage select screen |
 | `tpr`, `dat` | Your own stage files |
 | `tag` | `1` also adds the stage to tag and team battles |
+| `name` | The name shown on the stage select screen |
+| `card` | The file with the stage's own name and picture. The mod manager makes it |
 | `variant` | A Story mode version of the stage. For example, `TC` has 3, 5 and 6 |
 
 Custom stages can have more settings, such as `count`, `grid`, `fence` or `water`. Copy those lines from the mod as they are.
@@ -174,6 +176,8 @@ alpha_select    = 1
 | `alpha_select` | `1` adds Alpha-152 to the character select screen. She takes the place of Random, and Random moves to the last slot |
 | `tag_all_stages` | `1` allows every stage in tag and team battles |
 | `keep_debris` | `1` keeps broken pieces of the stage on the floor |
+| `costume_tabs` | `0` shows all costumes in one list. If it is `1` or missing, each game has its own list |
+| `skip_intro` | `1` skips the intro movie |
 | `costume_rows` | How many costumes the list shows at once, from 1 to 10 |
 | `versus_music` | Whose song plays in versus: `playlist`, `p1`, `p2` or `random` |
 | `trace` | `1` writes more details to `doa4mods_log.txt`. Only needed to find a problem |
