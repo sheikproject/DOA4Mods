@@ -17,16 +17,36 @@ If your mods are on the console, copy the `DOA4Mods` folder to your PC, make you
 
 | Tab | What you can do |
 |---|---|
-| Costumes | Add, preview, rename, turn off, replace, export or remove costumes. Choose their heads |
+| Costumes | Add, import, preview, rename, turn off, replace, export or remove costumes. Choose their heads, their order and their fighter |
 | Alpha Editor | Give a costume Alpha-152's transparent look and change its colors |
 | Specular Editor | Change the shine of each part of a costume |
 | Textures | Paint or replace textures and see the result on the model right away |
-| Stages | Add, turn off or remove stages |
+| Stages | Import, rename, turn off or remove stages. Give them a picture. Export or edit the original stages |
 | Music | Add your own songs and choose who uses them. See the [music guide](music.md) |
 | GameBanana | Download and install mods |
 | Options | Change the plugin settings and export models from the game |
 
 **Remove** takes a mod out of `doa4lr.ini` and moves its files to the Windows Recycle Bin. Use **Turn off** if you only want to hide it.
+
+## Several costumes at once
+
+Click the box next to each costume, or press **T**. Then you can remove all of them or give them to another fighter.
+
+A costume made for one fighter does not always fit another one. Check it in the game.
+
+## Costumes from older games
+
+Press **Import** in the Costumes tab. You can import costumes and story characters from:
+
+- Dead or Alive 2 Ultimate (Xbox)
+- Dead or Alive 3 (Xbox)
+- Dead or Alive 2 Hard*Core (PlayStation 2, Japan)
+
+You need your own copy of the game. Choose the disc image (`.iso`), the game folder or single files. Then choose a fighter, select the costumes and press Import.
+
+Story characters have no fighter of their own in DOA4, so the manager asks which fighter should get them. They are listed with their original file names. You can rename them later.
+
+In the game, imported costumes have their own list for each game. To see all costumes in one list, turn off **Sort Costumes by Game** in the settings.
 
 ## Updates
 
