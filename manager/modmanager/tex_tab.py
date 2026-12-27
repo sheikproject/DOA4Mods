@@ -5,7 +5,7 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog
 
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 import gamedata as G
 import textures as T
@@ -18,6 +18,8 @@ SIDE = (906, TOP, 1240, BOTTOM)
 SLIDERS = (('Hue', -180, 180), ('Saturation', -100, 100), ('Brightness', -100, 100), ('Contrast', -100, 100), ('Tint', 0, 100))
 PICTURES = [('Pictures', '*.png *.dds *.tga *.jpg *.jpeg *.bmp *.webp'), ('All', '*.*')]
 UNDO_BYTES = 96 << 20
+UV_LINE = (120, 255, 160)
+UV_ROW = 70, 70, 62, 38, 50, 60, 62        # how wide the buttons of the second row are
 THUMB, ROW = 65, 69
 NAMED = {'Colour': 'Color', 'Normal': 'Normal map', 'Lightmap': 'Shading', 'Shine mask': 'Shine', 'Not used': 'Not used'}
 DRAWN = {'see': 'See-through: the darker a spot is in ALPHA, the more you see through it on the model',
@@ -150,6 +152,25 @@ def read_picture(path, now):
     return px
 
 
+def far_parts(cat):
+    """the parts of a costume that are only for the low-detail model and the shadow"""
+    try:
+        b = Path(cat).read_bytes()
+        at, tier, near, far = T.struct.unpack_from('>I', b, 4)[0], 1, set(), set()
+        while T.struct.unpack_from('>I', b, at)[0]:
+            cmd, q = T.struct.unpack_from('>2I', b, at)
+            while cmd & 0xFFFF == 0x200 and b[q]:
+                if b[q] <= 4:
+                    tier = b[q]
+                elif b[q] >> 6 == 2:
+                    (near if tier == 1 else far).add(b[q + 2])
+                q += (b[q] >> 6) + 1
+            at += 4 * ((b[at] & 3) + 1)
+        return far - near
+    except (OSError, IndexError, T.struct.error):
+        return set()
+
+
 class TexTab:
     G = G
     def tx_init(self):
@@ -160,6 +181,7 @@ class TexTab:
         self.tx_send, self.tx_flash = {}, None
         self.tx_item = self.canvas.create_image(0, 0, anchor='nw', state='hidden')
         self.tx_stale, self.tx_img = True, None
+        self.tx_uv, self.tx_lines = False, (None, None)     # the UV layout over the picture
 
     # ------------------------------------------------------------ the model's textures
 
@@ -373,13 +395,42 @@ class TexTab:
                 part = np.repeat(part[..., 3:], 3, 2) if self.tx_alpha else part[..., :3]
                 im = Image.fromarray(np.ascontiguousarray(part)).resize(size, how)
             out.paste(im, at)
+        if self.tx_uv:
+            lines = self.tx_uv_lines(W, H, x0, y0, z, w, h)
+            out.paste(UV_LINE, (0, 0), lines)
         _, e = self.tx_now()
         if e and e.sel:
-            from PIL import ImageDraw
             r = [(v - o) * z for v, o in zip(e.sel, (x0, y0, x0, y0))]
             ImageDraw.Draw(out).rectangle(r, outline=(0, 0, 0))
             ImageDraw.Draw(out).rectangle((r[0] - 1, r[1] - 1, r[2] + 1, r[3] + 1), outline=YELLOW)
         return out
+
+    def tx_layout(self):
+        """the edges of the triangles that wear the texture, without the low-detail model's when the full one wears it too"""
+        t = self.tx_part(self.tx_i[0])
+        skip = getattr(t, 'far', None)
+        if skip is None:
+            skip = t.far = () if self.cur_stage() else far_parts(self.model['paths'][2 * self.tx_i[0] + 1])
+        return t.layout(self.tx_i[1], skip)
+
+    def tx_uv_lines(self, W, H, x0, y0, z, w, h):
+        """the UV layout as a mask over the canvas, kept until the view moves"""
+        key = self.tx_key(), id(self.tx_part(self.tx_i[0])), W, H, x0, y0, z, w, h
+        if self.tx_lines[0] != key:
+            e = self.tx_layout() * np.float32([w, h, w, h]) * z - np.float32([x0, y0, x0, y0]) * z
+            e = e[(np.minimum(e[:, 0], e[:, 2]) < W) & (np.maximum(e[:, 0], e[:, 2]) > 0) & (np.minimum(e[:, 1], e[:, 3]) < H) & (np.maximum(e[:, 1], e[:, 3]) > 0)]
+            m = Image.new('L', (W, H))
+            d = ImageDraw.Draw(m)
+            for q in e.tolist():
+                d.line(q, fill=150)
+            self.tx_lines = key, m
+        return self.tx_lines[1]
+
+    def tx_show_uv(self):
+        self.tx_uv = not self.tx_uv
+        self.tx_stale = self.dirty = True
+        if self.tx_uv and not len(self.tx_layout()):
+            self.say('This texture has no UV layout: no part of the model uses it, or it is a reflection', WHITE)
 
     def tx_texel(self, x, y):
         """window place (1280 x 720) -> texel"""
@@ -803,7 +854,8 @@ class TexTab:
         y = y0 + 70 + 3 * ROW + 3
         w, h = (e.out().shape[1::-1]) if e else (t.w, t.h)
         s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Texture' if stage else 'Head' if self.tx_i[0] else 'Body', self.tx_i[1], NAMED.get(t.role, t.role)), 16, DIM)
-        s.text(im, x0 + 12, y + 17, '%d x %d   %s' % (w, h, T.NAMES.get(t.format, '')), 16, DIM)
+        fmt = self.tx_part(self.tx_i[0]).saved_as(self.tx_i[1], e.out()) if e and e.changed and t.can_edit else t.format     # what saving makes of it
+        s.text(im, x0 + 12, y + 17, '%d x %d   %s' % (w, h, T.NAMES.get(fmt, '')), 16, DIM)
         note = t.role == 'Colour' and (('see', 'See-through') if 'see' in t.drawn else ('cut', 'Cut-out') if 'cut' in t.drawn else ('solid', 'Always solid'))
         if note:
             s.text(im, x1 - 12, y + 17, note[1], 16, DIM, 'r')
@@ -845,10 +897,12 @@ class TexTab:
         for i, (label, fn, tip, ok) in enumerate((('IMPORT', self.tx_import, 'Replace this texture with a picture from this PC (PNG, DDS, TGA or JPG)', t.can_edit),
                                                   ('EXPORT', self.tx_export, 'Save this texture, or all of them, as PNG pictures', True),
                                                   ('ALPHA', lambda: self.tx_set(None), 'Show and paint the transparency. White is solid, black is invisible', True),
+                                                  ('UV', self.tx_show_uv, 'Show the UV layout: the lines show where each part of the model sits on this texture', True),
                                                   ('FIND', self.tx_find, 'Flash the parts of the model that use this texture', True),
                                                   ('UNDO', self.tx_undo, 'Undo the last change to this texture', bool(e and e.undo)),
                                                   ('RESET', self.tx_reset, 'Remove all your changes from this texture', bool(self.tx_i in mine)))):
-            self.btn(im, (a + i * 72, b, a + i * 72 + 68, b + 26), label, fn, tip, on=label == 'ALPHA' and self.tx_alpha, enabled=ok, size=14)
+            self.btn(im, (a, b, a + UV_ROW[i], b + 26), label, fn, tip, on=label == 'ALPHA' and self.tx_alpha or label == 'UV' and self.tx_uv, enabled=ok, size=13)
+            a += UV_ROW[i] + 3
 
     def tx_set(self, tool):
         if tool:

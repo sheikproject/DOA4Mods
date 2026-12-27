@@ -379,6 +379,11 @@ class Body(D.Cat3):
         """the pieces between two joints: the game works their points out, the model only has room for them"""
         at, one = D.places(joints(self.name[:3])), np.eye(3)
         self.shares = []
+        wing = {}                           # 17 - 22 are Tengu's wings here: how far each piece hangs from the one before
+        for _, kind, o in D.Swing.read(self) if self.b else ():
+            if kind == 7:
+                f = np.frombuffer(self.d, '<f4', 12, self.b + u32(self.d, self.b + o + 24)).reshape(3, 4)[:, :3]
+                wing = {18: f[1], 19: f[2], 21: f[1], 22: f[2]}
         for k, a, b, turn, pivots, points, use in self.links:
             p, share = self.m.parts[k], {}
             for v, (i, s) in use.items():
@@ -392,10 +397,13 @@ class Body(D.Cat3):
                     else:
                         p.pos[v] = (1 - s) * (ta @ (x + pivots[0])) + s * (tb @ (turn @ x + pivots[1]) + at[b] - at[a])
                         p.nrm[v] = ta @ n
-                elif s == 1:                # Tengu's wings
-                    p.pos[v], p.nrm[v] = turn.T @ (x - pivots[2]) + pivots[0], turn.T @ n
+                elif a in wing:
+                    p.pos[v] = (1 - s) * (x + pivots[0]) + s * (x + (0 if s == 1 else pivots[1]) - wing[a])
+                    p.nrm[v] = n
                 else:
                     p.pos[v], p.nrm[v] = x + pivots[0], n
+            if a in wing:                   # DOA4's numbers for them
+                a, b = a + 9, b + 9
             self.shares.append((k, a, b, share))
 
     def joints(self):
@@ -529,6 +537,9 @@ class Body(D.Cat3):
             centres, words, caps = u32(d, o + 0xE0, 3)
             if own == 15 and self.name[:3] == 'tng':     # the leaf of the fan hangs on the handle
                 own = 128
+                lean = [-v for v in lean]       # its strips are counted the other way round
+                n = self.m.parts[part].nrm
+                n[:, 2] = -np.abs(n[:, 2])        # the light falls on its upper side, as on DOA4's fan
             bone, axis, w = own if bone is None else bone, 2 if flags & 2 else 0 if flags & 8 else 1, [0] * 10
             c = np.frombuffer(d, '<f4', 4 * rows, b + centres).reshape(rows, 4)
             numbers = d[o + 8:o + 0x30]
@@ -567,7 +578,8 @@ class Body(D.Cat3):
                 at = [self.m.places[part][v & ~1][0] for v in u32(d, b + u32(d, o + 0xF8), rows)]
                 w[7] = put(struct.pack('<%dI' % (rows + 1), *[32 * v for v in at], 0xFFFFFFFF))
             w[3], w[5] = put(c.astype('<f4').tobytes()), capsules(caps)
-            return 2, bytes((first, axis, bone, 0, part if own_part is None else own_part, rows, cols, 0xFF)) + struct.pack('<I', new) + numbers + struct.pack('<10I', *w)
+            # the game only draws the leaf of the fan when its record says so: it belongs to no joint
+            return 2, bytes((first, axis, bone, int(bone == 128), part if own_part is None else own_part, rows, cols, 0xFF)) + struct.pack('<I', new) + numbers + struct.pack('<10I', *w)
 
         def fixed(o):
             """a piece that is fixed to a joint, like a hat or glasses"""
@@ -575,7 +587,7 @@ class Body(D.Cat3):
 
         def handle(o):
             """the handle of Tengu's fan, the leaf hangs on it"""
-            return 0, bytes((0, d[o], 1, 0)) + bytes(24) + d[o + 0x10:o + 0x1C] + d[o + 0x20:o + 0x26] + bytes(4) + struct.pack('<H', d[o + 2])
+            return 0, bytes((0, d[o], 1, 0)) + bytes(24) + d[o + 0x10:o + 0x1C] + bytes(4) + d[o + 0x20:o + 0x26] + struct.pack('<H', d[o + 2])
 
         def wings(o):
             """Tengu's wings"""
@@ -610,6 +622,12 @@ class Body(D.Cat3):
                 except (KeyError, IndexError, StopIteration, struct.error):
                     self.left += t != 0xFE
                     table.append((-2, 0, None) if t == 0xFE else (None, 0, None))
+        for i, (t, _, r) in enumerate(table):
+            if self.name[:3] == 'tng' and t == 0 and r and r[2] == 1:     # DOA4 changes how he holds the fan: it wants it first, and three ways
+                tilted = bytearray(r)
+                struct.pack_into('<H', tilted, 0x2C, (struct.unpack_from('<H', r, 0x2C)[0] - 3641) & 0xFFFF)
+                table = [table[i], (-2, 0, r), (-2, 0, bytes(tilted))] + table[:i] + table[i + 1:]
+                break
         good, drop = [], True
         for t, kind, r in table:            # a record that is left out takes its alternatives with it
             if t != -2:

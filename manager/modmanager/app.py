@@ -410,6 +410,14 @@ class App(TexTab, MusicTab, OldGames):
             (key in self.mat_edit and M.Library.material_lines(self.mat_edit[key]) != M.Library.material_lines(self.lib.materials(s)))
 
     def view_box(self):
+        """where the 3D view is; the buttons of view_buttons go under it"""
+        b = self.view_frame()
+        return b and self.over_buttons(b)
+
+    def over_buttons(self, b):
+        return b[:3] + (b[3] - 34 * any(self.view_has),)
+
+    def view_frame(self):
         if self.lib and self.modal and self.modal['kind'] == 'old':
             return SMALL_VIEW
         if (self.modal and self.modal['kind'] != 'heads') or not self.cur or not self.lib:
@@ -444,6 +452,9 @@ class App(TexTab, MusicTab, OldGames):
         if self.preview.loads == 0:   # a new viewer: it knows nothing yet
             self.sent = None
         fresh = self.sent is None or self.sent[0][0] != want[0] or self.preview.loads == 0
+        if self.sent is None:
+            self.preview.send('anim %d' % self.anim)
+            self.preview.send('taunt %d' % self.taunt)
         if hidden or (self.sent and self.sent[1] != size):
             self.preview.send('pause 0')
             self.preview.send('size %d %d' % size)
@@ -476,6 +487,10 @@ class App(TexTab, MusicTab, OldGames):
         if st != getattr(self, 'view_state', None):
             self.view_state, self.dirty = st, True
         f = self.preview.frame()
+        if f and st == 'shown':
+            has = self.preview.has()
+            if has != self.view_has:
+                self.view_has, self.dirty = has, True
         if st == 'shown' and (f or hidden):
             if f:
                 self.last_view = f
@@ -491,6 +506,24 @@ class App(TexTab, MusicTab, OldGames):
             self.preview.send('pause 0')
 
     shown_mats = {}
+    anim, taunt, view_has = True, False, (False, False)
+
+    def play(self, what):
+        """the texture animations or the taunt effects of the costume on show, on or off"""
+        if self.view_has[what == 'taunt']:
+            setattr(self, what, not getattr(self, what))
+            self.preview.send('%s %d' % (what, getattr(self, what)))
+            self.dirty = True
+
+    def view_buttons(self, im, box):
+        """under the preview, only when the costume has them"""
+        x = box[2] - 8
+        for has, what, label, on, tip in ((self.view_has[1], 'taunt', 'TAUNT EFFECT', self.taunt, 'Show the light or the fire that this costume has after a taunt'),
+                                          (self.view_has[0], 'anim', 'TEXTURE ANIMATION', self.anim, 'Play or stop the moving textures of this costume')):
+            if has:
+                w = 150 if what == 'taunt' else 190
+                self.btn(im, (x - w, box[3] - 30, x, box[3] - 5), label + (': ON' if on else ': OFF'), lambda k=what: self.play(k), tip, on=on, size=13)
+                x -= w + 8
 
     # ------------------------------------------------------------ drawing
 
@@ -517,6 +550,7 @@ class App(TexTab, MusicTab, OldGames):
         if self.modal:
             box = {COSTUMES: SMALL_VIEW, ALPHA: BIG_VIEW, SPECULAR: BIG_VIEW, TEXTURES: TEX_VIEW}.get(self.tab)
             if box and self.last_view and self.cur and self.modal['kind'] != 'old':
+                box = self.over_buttons(box)
                 im.paste(self.last_view.resize((box[2] - box[0] - 4, box[3] - box[1] - 4)), (box[0] + 2, box[1] + 2))
             view = im.crop(SMALL_VIEW) if self.modal['kind'] in ('heads', 'old') else None
             im = dim(im)
@@ -524,6 +558,8 @@ class App(TexTab, MusicTab, OldGames):
                 im.paste(view, SMALL_VIEW[:2])
             self.hits, self.in_modal, self.tip = [h for h in self.hits if h[3][0] == 'key'], True, ''     # the footer stays
             self.draw_modal(im)
+        if self.lib and self.view_frame():
+            self.view_buttons(im, self.view_frame())
         self.draw_tip(im)
         return im
 

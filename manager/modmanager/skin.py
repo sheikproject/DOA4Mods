@@ -13,7 +13,7 @@ from sprites import Package
 
 W, H = 1280, 720
 FACES = {5: (3, 0), 21: (3, 1), 6: (3, 2), 1: (3, 3), 8: (4, 0), 2: (4, 1), 20: (4, 2), 4: (4, 3), 0: (5, 0), 9: (5, 2),
-         24: (5, 3), 12: (6, 0), 7: (6, 1), 13: (6, 2), 17: (6, 3), 11: (7, 0), 3: (7, 3), 19: (8, 1), 10: (8, 2),
+         24: (5, 3), 12: (6, 0), 7: (6, 1), 13: (6, 2), 17: (6, 3), 3: (7, 0), 11: (7, 3), 19: (8, 1), 10: (8, 2),
          15: (8, 3), 14: (9, 0), 16: (9, 1), 18: (9, 2), None: (5, 1)}   # spChrW image, quarter
 SMALL = ['STORY SETTINGS VERSUS', 'TIME ATTACK WATCH UPS', 'SURVIVAL COLLECTION', 'TAG BATTLE CG GALLERY',
          'TEAM BATTLE SPARRING', 'BATTLE VIEWER RANKING', 'DOA ONLINE OPTIMATCH', 'USER PROFILES FRIENDS',

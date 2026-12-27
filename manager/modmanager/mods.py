@@ -214,8 +214,11 @@ class Library:
                 return p, 'mod'
         if self.game:
             p = self.game.part(part, ext)
-            if p and p.stat().st_size > 2048:
-                return p, 'game'
+            if p:
+                with open(p, 'rb') as f:   # the disc's empty stand-ins are 16 letters w; rtm04.cat is a real file of 224 bytes
+                    real = f.read(4) not in (b'wwww', b'')
+                if real:
+                    return p, 'game'
         return None, 'game' if part in G.DISC or part in G.DISC_PARTS else 'missing'
 
     def hair_items(self, s):

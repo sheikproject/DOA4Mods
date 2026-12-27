@@ -3,6 +3,7 @@
 DOA4 kept most of DOA2 Ultimate's costume format: the same joints, the same shapes for the hands and the face, the same records for
 hair, skirts and accessories. So every part is carried over as it is, and only the way it is stored changes."""
 import copy
+import math
 import struct
 import zlib
 
@@ -467,6 +468,7 @@ class Swing:
         self.fit = fit or (lambda s, p: p)
         self.d, self.b, self.where, self.moved = cat.d, cat.b, where, set()
         self.cat, self.swings = cat, {}         # part -> its vertices that move
+        self.objs, self.rings = [], []          # all pieces; the loose trouser legs and sleeves (kind 5)
         self.body, self.done, self.left = bytearray(16), {}, []
         self.entries = self.read(cat) if cat.b else []
 
@@ -531,6 +533,19 @@ class Swing:
             elif o not in (0, 0xFFFFFFFF) and kind == 12:
                 out += struct.unpack_from('<%dH' % d[b + o + 2], d, b + u32(d, b + o + 0x40))
         return sorted(set(out))
+
+    @staticmethod
+    def worn(cat):
+        """{part: how it is turned} of glasses and hats that can fall off. DOA4 only turns them once they fall: until then it
+        draws the part as it is in the model"""
+        d, out = cat.d, {}
+        for _, kind, o in Swing.read(cat) if cat.b else ():
+            r = cat.b + o
+            if kind == 0 and o not in (0, 0xFFFFFFFF) and d[r] != 3 and not d[r + 2] and any(struct.unpack_from('<3h', d, r + 0x2C)):
+                (c, e, g), (s, t, u) = [f(np.array(struct.unpack_from('<3h', d, r + 0x2C)) * np.pi / 0x8000) for f in (np.cos, np.sin)]
+                out.setdefault(struct.unpack_from('<H', d, r + 0x32)[0], np.array([
+                    (e * g, e * u, -t), (s * t * g - c * u, s * t * u + c * g, s * e), (c * t * g + s * u, c * t * u - s * g, c * e)]))
+        return out
 
     @staticmethod
     def wings(cat):
@@ -654,7 +669,9 @@ class Swing:
             part, mode, bone = struct.unpack_from('<HBB', d, r)
             return struct.pack('>HBB', self.where[part][0], mode, bone) + self.points(o + 4, 1, bone, 3) + self.floats(o + 16, 1) + struct.pack('>4h', *struct.unpack_from('<4h', d, r + 0x14))
         if kind == 0:
-            h = struct.unpack_from('<6H', d, r + 0x28)
+            h = list(struct.unpack_from('<6H', d, r + 0x28))
+            if h[5] in self.worn(self.cat):
+                h[2:5] = 0, 0, 0        # the part itself is turned
             return d[r:r + 4] + self.floats(o + 4, 6) + self.points(o + 0x1C, 1, d[r + 1], 3) + struct.pack('>8H', *h[:5], self.where[h[5]][0], 0, 0)
         if kind == -6:          # the low detail piece follows the full one
             _, a, z, _ = struct.unpack_from('<4H', d, r)
@@ -720,15 +737,76 @@ class Swing:
             return struct.pack('>2H6I', n, 0, *w, self.put(('f', p[5]), self.floats(p[5], 12)))
         if kind == 5:
             bone, more, part = struct.unpack_from('<BBH', d, r)
-            p = u32(d, r + 0x1C, 3)
+            p = u32(d, r + 0x1C, 5)
             points, n = self.lists(p[0], 1)
             w = [self.put(('ring', p[0]), self.points(p[0], n + 1, bone)), 0, 0, 0, 0, 0]
+            if p[4]:                # how far each point may move; without it the leg comes through the cloth
+                w[4] = self.put(('reach', p[4], n), self.floats(p[4], n))
             if p[1]:
                 points, n = self.lists(p[1], n)
                 w[1] = self.put(('points', p[1], n), points)
             w[2] = self.put(('words', p[2], part), self.words(p[2], n, part)[0] + b'\xff' * 4)
+            groups, q = [[] for _ in range(n)], self.b + p[2]
+            for g in groups if not p[1] else ():
+                while u32(d, q) != 0xFFFFFFFF:
+                    g.append(u32(d, q) // 32)
+                    q += 4
+                    if not u32(d, q - 4) & 1:
+                        break
+            self.rings.append((bone, more, part, o, w[0], w[4], np.frombuffer(self.points(p[0], n, bone), '>f4').reshape(-1, 4)[:, :3], groups))
             return struct.pack('>BBH', bone, more, self.where[part][0]) + self.floats(o + 4, 6) + struct.pack('>6I', *w)
         return None
+
+    def seams(self, rings, copies):
+        """the pieces over a knee, a hip or a wrist stay with loose trouser legs and sleeves: without this the cloth tears open
+        there. rings, copies: how many more records of the two kinds the game has room for. -> [(kind, key, record)]"""
+        at, slot, out, same = getattr(self.fit, 'new', {}), {q[0]: k for k, q in SLOTS.items()}, [], {}
+        for bone, more, part, o, points, reach, places, groups in self.rings:
+            number, base, piece = self.where[part]
+            if bone not in at or piece.bones or piece.tier != W.HIGH or not any(groups):
+                continue
+            of = {v + base: i for i, g in enumerate(groups) for v in g}
+            ids = np.array(list(of))
+            for z, joint in enumerate(self.objs):
+                ends = [slot.get(e) for e in joint.bones] if joint.tier == W.HIGH else ()
+                if len(ends) != 2 or bone not in ends or ends[0] not in at:
+                    continue
+                k = ends.index(bone)
+                mine = np.flatnonzero(joint.share[:, k] > .99)
+                if not len(mine):
+                    continue
+                far = np.abs(joint.pos[mine][:, None] + at[ends[0]] - piece.pos[ids][None] - at[bone]).max(2)
+                found = [(int(mine[j]), int(ids[far[j].argmin()])) for j in np.flatnonzero(far.min(1) < 1e-3)]
+                if not found:
+                    continue
+                if not k:               # both count from the same joint: the game copies the points
+                    same.setdefault((number, z), []).extend((v, w, piece) for v, w in found)
+                    continue
+                if not rings:
+                    continue
+                rings -= 1
+                lists, words = [[] for _ in groups], []     # the same swing once more, with what lies between the two joints
+                for v, w in found:
+                    lists[of[w]].append(v)
+                gaps = b''
+                for i, g in enumerate(lists):
+                    for v in g:
+                        gaps += struct.pack('>4f', *(joint.pos[v] - places[i]), 0)
+                        q = joint.places(v)
+                        words += [x | 1 for x in q[:-1]] + q[-1:]
+                    gaps += struct.pack('>4f', 999, 0, 0, 0)
+                self.moved.add(z)
+                w = [points, self.put(('gaps', o, z), gaps), self.put(('seam', o, z), struct.pack('>%dI' % len(words), *words) + b'\xff' * 4), 0, reach, 0]
+                out.append((5, (5, 'seam', o, z), struct.pack('>BBH', bone, more, z) + self.floats(o + 4, 6) + struct.pack('>6I', *w)))
+        for (a, z), pairs in list(same.items())[:max(0, copies)]:
+            words, to = [], {}
+            for v, w, piece in pairs:
+                to.setdefault(piece.places(w)[0], []).extend(self.objs[z].places(v))
+            for x, q in to.items():
+                words += [x] + [y | 1 for y in q[:-1]] + q[-1:]
+            self.moved.add(z)
+            out.append((-6, ('follow', 'seam', a, z), struct.pack('>4HI', 0xFFFF, a, z, 0, self.put(('seam', a, z), struct.pack('>%dI' % len(words), *words) + b'\xff' * 4))))
+        return out
 
     def write(self):
         """the whole block; offsets count from its start"""
@@ -752,6 +830,9 @@ class Swing:
                 records['follow', low] = self.follow(part, low)
                 if records['follow', low]:
                     good.append((-6, -6, ('follow', low)))
+        for kind, key, record in self.seams(16 - sum(t == 5 for t, *_ in good), 16 - sum(t == -6 for t, *_ in good)):
+            records[key] = record
+            good.append((kind, kind, key))
         # a record that cannot be carried over takes its alternatives with it: their number has to stay right
         out, drop = [], False
         for t, kind, key in good:
@@ -1230,6 +1311,49 @@ def outward(strips, pos, nrm):
     return out[:-1] or strips
 
 
+def linings(m):
+    """thin things like Tengu's wings have a second layer in the same place for the other side, but only some of its points have
+    the light of that side: seams with another light. All of them get it. -> the parts that had such points"""
+    def faces(p, strip):
+        s = np.asarray(strip, int)
+        a, n = np.stack([s[:-2], s[1:-1], s[2:]], 1), np.arange(len(s) - 2)
+        start = np.maximum.accumulate(np.where(a[:, 0] == 0xFFFF, n + 1, 0))
+        good = (a != 0xFFFF).all(1) & (a[:, 0] != a[:, 1]) & (a[:, 1] != a[:, 2]) & (a[:, 0] != a[:, 2])
+        a, side = a[good], 1 - (n - start)[good] % 2 * 2
+        way = np.cross(p.pos[a[:, 1]] - p.pos[a[:, 0]], p.pos[a[:, 2]] - p.pos[a[:, 0]]) * side[:, None]
+        return a, way
+
+    done = []
+    for i, p in enumerate(m.parts):
+        used = [np.array(sorted({*q[0]} - {0xFFFF}), int) for q in p.meshes]
+        for k, q in enumerate(p.meshes):
+            for j, first in enumerate(used[:k]):
+                own = used[k]
+                if q[3] or p.meshes[j][3] or q[1] != p.meshes[j][1] or len(own) < 3 or len(own) != len(first) or np.intersect1d(own, first).size:
+                    continue
+                far = np.abs(p.pos[own][:, None] - p.pos[first][None]).max(2)
+                same = np.abs((p.nrm[own] @ p.nrm[first].T)) > .9
+                if not ((far < 1e-4) & same).any(1).all():
+                    continue
+                # the first layer has to be right, and the second one has to face the other way
+                (a, w), (b, v) = faces(p, p.meshes[j][0]), faces(p, q[0])
+                if len(a) != len(b) or ((w * p.nrm[a].sum(1)).sum(1) < 0).any():
+                    continue
+                to = own[None] == b[..., None]
+                sums = np.zeros((len(own), 3))
+                for c in range(3):
+                    np.add.at(sums, to[:, c].argmax(1), v)
+                front = first[np.where(same, far, 9).argmin(1)]
+                if (sums * p.nrm[front]).sum(1).max() > 0:
+                    continue
+                if ((p.nrm[own] * p.nrm[front]).sum(1) > 0).any():
+                    p.nrm = p.nrm.copy()
+                    p.nrm[own] = -p.nrm[front]
+                    done.append(i)
+                break
+    return done
+
+
 def meet(pos, shares, ends):
     """closes the gaps of less than a pixel between a piece and the two parts it joins: the old games keep its points with
     their joints rounded. ends: the points of the two parts, where the piece has its own"""
@@ -1276,17 +1400,95 @@ def single(m, c):
     c.d = bytes(d)
 
 
+def antenna(c):
+    """The light of Zack's alien costume shines at the end of his antenna. DOA4 looks for it at the tenth link of the first
+    chain, the old games have an antenna of 4 to 6 links: it gets ten here, and moves like the one in DOA4"""
+    entries = Swing.read(c) if c.b else []
+    if not any(kind == 9 for _, kind, _ in entries):
+        return
+    d = bytearray(c.d)
+    for i, (t, kind, o) in enumerate(entries):
+        r = c.b + o
+        if t != 1 or not 3 <= d[r] <= 16:
+            continue
+        n, p, old = d[r], u32(d, r + 0x48, 4), struct.unpack_from('<f', d, r + 4)[0]
+        if struct.unpack_from('<H', d, c.b + p[1])[0] < 0xFFFE or not p[2] or not p[3]:
+            continue
+        links, at, w = [[] for _ in range(10)], c.b + p[2], c.b + p[3]
+        new = old * n / 10
+        for k in range(n):
+            while (v := struct.unpack_from('<4f', d, at))[0] != 999:
+                at, group = at + 16, []
+                while True:
+                    group.append(u32(d, w))
+                    w += 4
+                    if group[-1] == 0xFFFFFFFF or not group[-1] & 1:
+                        break
+                along = (k + 1) * old - v[1]            # a point counts back from the end of its link
+                j = min(max(math.ceil(along / new) - 1, 0), 9)
+                links[j].append((struct.pack('<4f', v[0], (j + 1) * new - along, *v[2:]), group))
+            at += 16
+        d += bytes(-(len(d) - c.b) & 15)
+        struct.pack_into('<2I', d, r + 0x50, len(d) - c.b, len(d) - c.b + 16 * (10 + sum(map(len, links))))
+        d += b''.join(b''.join(v for v, _ in q) + struct.pack('<4f', 999, 0, 0, 0) for q in links)
+        d += b''.join(struct.pack('<%dI' % len(g), *g) for q in links for _, g in q) + b'\xff' * 4
+        d[r] = 10
+        struct.pack_into('<4f', d, r + 4, new, .003, .3, .3)
+        struct.pack_into('<3f', d, r + 0x24, 0, .015, .005)
+        struct.pack_into('<4f', d, r + 0x34, .2, .2, .4, .03)
+        i -= len(getattr(c, 'added', ()))
+        d[c.b:c.b + 8 * i + 8] = d[c.b + 8 * i:c.b + 8 * i + 8] + d[c.b:c.b + 8 * i]
+        break
+    c.d = bytes(d)
+
+
+def films(m):
+    """The atom on the chest of Zack's alien costume moves: the old games change its picture, and keep the twelve of them on tiny
+    pieces inside the neck. Here they go into one sheet that the game steps through (tprwrite.py: Mesh.film)"""
+    for p in m.parts:
+        n = 0
+        while n < len(p.meshes):
+            run = []
+            for q in p.meshes[n:]:
+                if q[1] is None or len({*q[0]} - {0xFFFF}) != 4 or run and q[1] != run[-1] + 1 or len(run) == 12:
+                    break
+                run.append(q[1])
+            if len(run) < 12 or len({m.textures[t][:3] for t in run}) > 1:
+                n += 1
+                continue
+            users = [(o, i) for o in m.parts for i, q in enumerate(o.meshes) if q[1] == run[0] and len({*q[0]}) > 5]
+            if not users:
+                n += 1
+                continue
+            for o, i in users:
+                q = o.meshes[i]
+                own = sorted({*q[0]} - {0xFFFF})        # points of its own, the pictures get other places on them
+                to = {0xFFFF: 0xFFFF, **{v: len(o.pos) + k for k, v in enumerate(own)}}
+                uv = o.uv[own]
+                uv = np.clip(uv - np.floor(uv.min(0) + 1e-3), 0, 1)
+                o.pos, o.nrm = np.concatenate([o.pos, o.pos[own]]), np.concatenate([o.nrm, o.nrm[own]])
+                w, h = m.textures[run[0]][1:3]
+                o.uv = np.concatenate([o.uv, (.5 + uv * (w - 1, h - 1)) / (w * W.FILM[0], h * W.FILM[1])])
+                o.meshes[i] = ([to[v] for v in q[0]], ('film', *run), *q[2:])
+            del p.meshes[n:n + 12]
+
+
 def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     """-> (.tpr, .cat). prefix: the fighter's name in DOA2 Ultimate ('kas'), char: DOA4's number of the fighter,
     only: 'body' without the head, 'head' without the rest (DOA4 keeps the hairstyles of a costume in files of their own)"""
     m, c, old = load(xpr, cat, prefix)
     looks(m, c, prefix)
+    linings(m)
     single(m, c)
+    antenna(c)
+    films(m)
     say = note or (lambda s: None)
     at = places(JOINTS4[char]) if char in JOINTS4 and prefix != 'bni' else old      # Omega is not in DOA4: he keeps his own
     fit = Fit(old, at)
     n, objs, where, images, number = len(m.parts), [], {}, [], {}
     see = {t for p in m.parts for _, t, s, *_ in p.meshes if s and t is not None}
+
+    films_of = {t for p in m.parts for _, t, *_ in p.meshes if isinstance(t, tuple)}
 
     def art(i):
         t = m.texture(i)
@@ -1297,6 +1499,9 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
             i = -1
         if isinstance(i, int) and len(m.textures) > i >= 0 and i not in number and (crc := art(i)) in REPAINT:
             i = next((k for k in range(len(m.textures)) if art(k) == REPAINT[crc]), i)
+        if i not in number and i in films_of:           # the pictures of the atom, one after the other
+            number[i] = len(images)
+            images.append((W.film([m.texture(t) for t in i[1:]]), i in see))
         if i not in number and isinstance(i, tuple):        # a picture that only adds light: black where it is see-through
             p = m.texture(i[1])
             if isinstance(p, tuple):
@@ -1337,7 +1542,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
             if tier == W.SHADOW:            # DOA4 draws the shadows from one side only: with both, the body would shade itself
                 both, s = False, outward(s, np.concatenate(P), np.concatenate(N)) if isinstance(c, Cat3) else s
             meshes.append(W.Mesh(s, 0 if tier == W.SHADOW else texture('dark' if mirror else ('glow', t) if glow else t), thin or glow, both, colour, light, power,
-                                 texture(t) if mirror else None, ambient, glow))
+                                 texture(t) if mirror else None, ambient, glow, t in films_of))
         o = W.Obj(name, parent, tuple(joint - pos), np.concatenate(P), np.concatenate(N), np.concatenate(U), meshes, bones,
                   None if shares is None else np.concatenate(shares), slot, tier)
         if meshes:
@@ -1415,12 +1620,16 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
         if full(k) and k not in where:
             piece('piece %d' % k, None, np.zeros(3), np.zeros(3), [(k, lambda p: p)], glow=True)
     # hair ends, bows, swords: drawn by the records that move them
+    worn = Swing.worn(c)
     for k, (s, p) in Swing.parts_drawn(c).items():
         if full(k) and k not in where:
             if s in body and again(m.parts[k].pos + p, m.parts[body[s]].pos):
                 continue        # the hair once more: the old games draw it twice, here the copy would stand still
             if s in body:
                 p = fit(s, TURN[s] @ p if isinstance(c, Cat3) and s in TURN else np.array(p))
+                if k in worn:
+                    m.parts[k] = copy.copy(m.parts[k])
+                    m.parts[k].pos, m.parts[k].nrm = m.parts[k].pos @ worn[k], m.parts[k].nrm @ worn[k]
                 piece('piece %d' % k, names[s], p, np.zeros(3), [(k, lambda p: p)])
             else:
                 piece('piece %d' % k, None, np.zeros(3), np.zeros(3), [(k, lambda p: p)])
@@ -1473,6 +1682,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     index = {o.name: i for i, o in enumerate(objs)}
     named = {o.name: o for o in objs}
     swing = (Swing3 if isinstance(c, Cat3) else Swing)(c, {k: (index[o], b, named[o]) for k, (o, b) in where.items() if o in index}, fit)
+    swing.objs = objs
     block = swing.write()
     for i in swing.moved:
         objs[i].shapes = True

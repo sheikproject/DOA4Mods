@@ -19,9 +19,10 @@ FLAT = np.frombuffer(bytes(8) + struct.pack('<2HI', 15 << 11 | 31 << 5 | 31, 16 
 class Mesh:
     """triangle strips with one texture"""
 
-    def __init__(self, strips, texture, see=False, both=False, colour=(1, 1, 1), shine=(.2, .2, .2), power=15, mirror=None, ambient=(1, 1, 1), glow=False):
+    def __init__(self, strips, texture, see=False, both=False, colour=(1, 1, 1), shine=(.2, .2, .2), power=15, mirror=None, ambient=(1, 1, 1), glow=False, film=False):
         self.strips, self.texture, self.see, self.both, self.colour = strips, texture, see, both, colour
         self.shine, self.power, self.mirror, self.ambient = shine, power, mirror, ambient       # mirror: the picture it reflects
+        self.film = film            # its texture is a sheet of pictures, see film()
         self.glow = glow            # it only adds light, like the glow of Zack's alien costume
 
 
@@ -127,6 +128,31 @@ def bounds(p):
     return struct.pack('>12f', *c, r, *c, 1, *((hi - lo) / 2), 0)
 
 
+FILM = 8, 4             # pictures beside and below each other in a sheet
+HOLD = 2                # frames of the game for each of them
+
+
+def film(pictures):
+    """One sheet out of pictures that follow each other. The game adds speed * (frame & mask) to the places on a texture: every
+    step goes one picture to the right and 1/32 of the sheet down, so each column starts a little lower than the one before"""
+    c, r = FILM
+    if all(isinstance(p, tuple) for p in pictures) and len({p[:3] for p in pictures}) == 1:
+        f, w, h, _ = pictures[0]
+        cells = [np.asarray(p[3]).reshape(h // 4, w // 4, -1) for p in pictures]
+    else:
+        f, cells = None, [p if not isinstance(p, tuple) else T.picture(*p) for p in pictures]
+        h, w = cells[0].shape[:2]
+    rows, cols = cells[0].shape[:2]
+    out = np.zeros((rows * r, cols * c, cells[0].shape[2]), cells[0].dtype)
+    for t in range(c * r):
+        x = t % c * cols
+        out[(np.arange(rows) + t * rows // c) % len(out), x:x + cols] = cells[t * len(cells) // (c * r)]
+    return out if f is None else (f, w * c, h * r, out.reshape(-1, out.shape[2]))
+
+
+SCROLL = struct.pack('>2fI', 1 / (FILM[0] * HOLD), 1 / (FILM[0] * FILM[1] * HOLD), FILM[0] * FILM[1] * HOLD - HOLD)
+
+
 def model(objs, images):
     """objs: [Obj], images: [(picture or (format, width, height, DXT blocks), see-through)] -> .tpr bytes"""
     number = {o.name: i for i, o in enumerate(objs)}
@@ -184,6 +210,7 @@ def model(objs, images):
                 if o.kind(ms) != kind:
                     continue
                 env, smooth, glow = kind == 'mirror', kind == 'smooth', kind == 'glow'
+                # see-through: empty points are skipped, or they would hide what is drawn behind them later (Tengu's hair behind his fan)
                 sh = {'dark': 7, 'glow': 4, 'mirror': 0xC, 'smooth': 0x34, 'plain': 0x20}[kind]
                 layers = [(0, 3, 0xFFFFFFFF, 0)] if dark else [(0, 2, ms.texture, 1)] if glow else [(0, 1, ms.texture, 0), (1, 5, ms.mirror, 0)] if env else \
                     [(0, 1, ms.texture, 0), (1, 1, white, 6), (2, 6, white + 1, 0)] if smooth else [(0, 0, ms.texture, 0), (1, 1, 0xFFFFFFFF, 0)]
@@ -192,10 +219,10 @@ def model(objs, images):
                 bump = struct.pack('>4f', 0, 1, 0, 0) if smooth else b''
                 parts[m] = (struct.pack('>12I', m, 0, b, 0, first, len(ms.strips), len(layers), MESH + len(bump), 0x80, MESH if smooth else 0, 0, 0) +
                             struct.pack('>4I16x', sh, 1, 0, 1 if env else 0xFFFFFFFF) + struct.pack('>4I', ms.see, *((1, 1) if glow else (6, 7)), 0) +
-                            struct.pack('>8I', 0, 0, not glow, 0, 0 if ms.both else 2, 0, 0, 0) +
+                            struct.pack('>8I', *((1, 16) if ms.see and not glow else (0, 0)), not glow, 0, 0 if ms.both else 2, 0, 0, 0) +
                             struct.pack('>16f', *([1] * 3 if dark else ms.ambient), 0, *([1] * 3 if dark or glow else [.5 * c for c in ms.colour]), 0,
                                         *([1] * 3 if dark or glow else ms.shine), 0, 0 if dark or glow else ms.power, 0, 0, 0) + bump +
-                            b''.join(struct.pack('>3I4xI16xf24x', a, c, t, z, -1.5 if glow else -1.0 if env or smooth or not a and not dark else 0) for a, c, t, z in layers))
+                            b''.join(struct.pack('>3I4xI16xf8x12s4x', a, c, t, z, -1.5 if glow else -1.0 if env or smooth or not a and not dark else 0, SCROLL if ms.film and not a else b'') for a, c, t, z in layers))
             at_vb = len(vb)
             for _ in range(3 if o.shapes else 1):       # the game writes the moving points of hands and faces into the copies
                 d = v.tobytes()

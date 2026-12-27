@@ -134,6 +134,11 @@ class Preview:
             return self.mem[0x40:0x200].split(b'\0')[0].decode('mbcs', 'replace') or 'not a model'
         return 'shown' if st == 2 else 'off'
 
+    def has(self):
+        """(texture animations, taunt effects): what the costume on show has"""
+        v = struct.unpack_from('<i', self.mem, 28)[0] if self.mem else 0
+        return bool(v & 1), bool(v & 2)
+
     def frame(self):
         """the newest frame as an image, None when there is no new one"""
         if not self.proc or self.mem[:4] != b'D4PV':

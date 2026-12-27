@@ -72,14 +72,17 @@ class Tpr:
         if b[:4] != b'XPR2':
             raise ValueError('this is not a DOA4 model file')
         self.data = 0xC + self.be(4)
-        self.textures, geo = [], None
+        self.textures, geo, self.buffers, self.layouts = [], None, {b'VBUF': [], b'IBUF': []}, {}
         for i in range(self.be(0xC)):
             e = 0x10 + 16 * i
             o = 0xC + self.be(e + 4)
             if b[e:e + 4] == b'TX2D':
                 self.textures.append(Texture(b, o))
+            elif bytes(b[e:e + 4]) in self.buffers:
+                self.buffers[bytes(b[e:e + 4])].append(o)
             elif b[e:e + 4] == b'USER' and b[o:o + 7] == b'MdlGeo\0' and b[o + 8] == 0xFF:
                 geo = o
+        self.geo = geo
         if geo is not None:
             for o, obj in enumerate(self.kids(geo)):
                 for m, ms in enumerate(self.kids(obj)):
@@ -98,6 +101,64 @@ class Tpr:
     def kids(self, c):
         t = c + self.be(c + 0x20)
         return [c + self.be(t + 4 * k) for k in range(self.be(c + 0x14))]
+
+    def mesh(self, o, m):
+        """mesh m of part o: (its record, its vertices' declaration, the triangles: (n, 3) numbers of vertices)"""
+        obj = self.kids(self.geo)[o]
+        ms = self.kids(obj)[m]
+        g = self.kids(obj + self.be(obj + 0x28))[self.be(ms + 8)]
+        at = self.data + (self.be(self.buffers[b'IBUF'][self.be(g + 8)] + 0xC) & ~3)
+        ix = np.frombuffer(self.b, '>u2', self.be(ms + 0x14), at + 2 * self.be(ms + 0x10)).astype(int)
+        n = np.arange(max(0, len(ix) - 2))
+        tri = np.stack([ix[n], ix[n + 1], ix[n + 2]], 1)        # strips, 0xFFFF starts a new one
+        return ms, g, tri[(tri < self.be(g + 0x14)).all(1) & (tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
+
+    def column(self, g, usage, index=0):
+        """one element of all vertices: 0 the place (x, y, z), 5 the UVs of a set (u, v); None when they have no such element"""
+        stride, at = 0, None
+        for e in range(g + 0x30, g + 0x30 + 12 * 16, 12):
+            if struct.unpack_from('>H', self.b, e)[0] == 0xFF:
+                break
+            off, kind = struct.unpack_from('>HI', self.b, e + 2)
+            stride = max(stride, off + {0x2A23B9: 12, 0x2C23A5: 8, 0x1A23A6: 16, 0x1A2360: 8}.get(kind, 4))
+            if self.b[e + 9] == usage and self.b[e + 10] == index:
+                at = off, kind
+        if at is None or at[1] not in (0x2A23B9, 0x2C23A5, 0x2C235F):
+            return None
+        n, dtype = {0x2A23B9: (3, '>f4'), 0x2C23A5: (2, '>f4'), 0x2C235F: (2, '>f2')}[at[1]]
+        start = self.data + (self.be(self.buffers[b'VBUF'][self.be(g + self.be(g))] + 0xC) & ~3) + at[0]
+        return np.ndarray((self.be(g + 0x14), n), dtype, self.b, start, (stride, np.dtype(dtype).itemsize)).astype(np.float32)
+
+    def layout(self, i, skip=()):
+        """the UV layout of texture i: the edges of all triangles that wear it, (n, 4) u, v, u, v from 0 to 1 over the picture.
+        skip: parts of the model that are left out when other parts wear it too"""
+        key = i, tuple(sorted(skip))
+        if key in self.layouts:
+            return self.layouts[key]
+        out, uses = [], sorted({u[:2] for u in self.textures[i].uses})
+        for o, m in [u for u in uses if u[0] not in skip] or uses:
+            try:
+                ms, g, tri = self.mesh(o, m)
+                at, sets = ms + self.be(ms + 0x1C), self.be(g + 0x18)
+                for k in range(min(self.be(ms + 0x18), 8)):
+                    if self.be(at + 0x40 * k + 8) != i or (self.be(at + 0x40 * k + 4) == 5 and k >= sets):
+                        continue            # a reflection moves with the view: it has no layout, unless it has UVs of its own
+                    uv = self.column(g, 5, min(k, sets - 1)) if sets else None
+                    if uv is not None and len(tri):
+                        t = uv[tri]
+                        t = t[np.isfinite(t).all((1, 2))]
+                        out.append(t - np.floor(t.mean(1, keepdims=True) + 1e-4))       # pictures repeat: all of it onto the first one
+            except (IndexError, ValueError, struct.error):
+                continue
+        e = np.zeros((0, 4), np.float32)
+        if out:
+            t = np.concatenate(out)
+            e = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]).reshape(-1, 4)
+            back = (e[:, 0] > e[:, 2]) | ((e[:, 0] == e[:, 2]) & (e[:, 1] > e[:, 3]))
+            e[back] = e[back][:, [2, 3, 0, 1]]
+            e = np.unique(np.round(e, 5), axis=0)
+        self.layouts[key] = e
+        return e
 
     def raw(self, t):
         n, at = t.cells()
@@ -131,6 +192,16 @@ class Tpr:
         bw, bh = (t.w + 3) // 4, (t.h + 3) // 4
         return px.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)[:t.h, :t.w].copy()
 
+    def saved_as(self, i, rgba):
+        """the format that keeps all of the picture rgba as texture i. DXT1 only holds solid texels and black holes"""
+        t = self.textures[i]
+        if t.role == 'Normal' or t.format not in (DXT1, ARGB):
+            return DXT5
+        a = rgba[..., 3]
+        if (a == 255).all() or t.format == DXT1 and ((a == 0) | (a == 255)).all() and not rgba[a == 0].any():
+            return DXT1
+        return DXT5
+
     def replace(self, i, rgba):
         """a new picture for texture i. The same size: only the blocks that changed are written again, the rest
         stays as it is bit for bit. Another size or format: into new space at the end of the file"""
@@ -143,14 +214,7 @@ class Tpr:
         if same and np.array_equal(old, rgba):
             return False
         normal = t.role == 'Normal'
-        a = rgba[..., 3]
-        cut = bool(((a == 0) | (a == 255)).all())       # DXT1 can hold it
-        if normal:
-            fmt, swz = DXT5, NORMAL_SWIZZLE
-        elif (a == 255).all() if t.format != DXT1 else cut:
-            fmt, swz = (DXT1 if t.format in (DXT1, ARGB) else DXT5), 0xD10
-        else:
-            fmt, swz = DXT5, 0xD10
+        fmt, swz = self.saved_as(i, rgba), NORMAL_SWIZZLE if normal else 0xD10
         keep = same and fmt == t.format and (swz >> 1 & 0xFFF) == t.swizzle and t.tiled
         new = blocks(rgba)
         only = np.nonzero((new != blocks(old)).any((1, 2)))[0] if keep else np.arange(len(new))
@@ -165,6 +229,9 @@ class Tpr:
                 full[only] = got
                 only, got = np.arange(len(new)), full
             self.describe(t, w, h, fmt, swz)
+        # the mipmaps still have the old picture, in the old format: the game shall not use them.
+        # The same words as in the Blender plugin's textures
+        struct.pack_into('>2I', self.b, t.at + 0x20, 0, 0x200)
         n, at = t.cells()
         at = at[only] + self.data
         np.frombuffer(self.b, np.uint8)[at[:, None] + np.arange(n)] = got.reshape(-1, 2)[:, ::-1].reshape(len(got), n)
