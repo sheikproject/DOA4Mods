@@ -100,24 +100,28 @@ def tangents(pos, nrm, strips):
             e.append(np.stack([same[a[ok]], same[b[ok]]], 1))
     e = np.concatenate(e)
     e = e[e[:, 0] != e[:, 1]]
+    other, m, count = np.cross(m, np.eye(3)[np.abs(m).argmin(1)]).T, m.T, len(m)     # from here on x, y and z are rows
+    a, b = e[:, 0].copy(), e[:, 1].copy()
+
+    def dot(p, q):
+        return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
 
     def flat(t):
-        t = t - m * (t * m).sum(1)[:, None]
-        z = np.linalg.norm(t, axis=1)
-        other = np.cross(m, np.eye(3)[np.abs(m).argmin(1)])
-        t[z < 1e-4] = other[z < 1e-4]
-        return t / np.linalg.norm(t, axis=1)[:, None]
+        t = t - m * dot(t, m)
+        low = np.sqrt(dot(t, t)) < 1e-4
+        t[:, low] = other[:, low]
+        return t / np.sqrt(dot(t, t))
     best = None
     for axis in np.eye(3):
-        t = flat(np.repeat(axis[None], len(m), 0))
+        t = flat(np.repeat(axis[:, None], count, 1))
         for _ in range(24):
             near = t * .5
             for k in range(3):
-                near[:, k] += np.bincount(e[:, 0], t[e[:, 1], k], len(m)) + np.bincount(e[:, 1], t[e[:, 0], k], len(m))
+                near[k] += np.bincount(a, t[k][b], count) + np.bincount(b, t[k][a], count)
             t = flat(near)
-        bad = float(((1 - (t[e[:, 0]] * t[e[:, 1]]).sum(1)) ** 2).sum())
+        bad = float(((1 - dot(t[:, a], t[:, b])) ** 2).sum())
         if best is None or bad < best[0]:
-            best = bad, t
+            best = bad, t.T
     return best[1][same]
 
 
@@ -347,10 +351,12 @@ def pose_tables(at, poses):
     return bytes(b), at + len(b), struct.pack('>5I', 0x617061, 3, *where)
 
 
-def catalogue(objs, shapes=(), poses=None, char=0, swing=b'', materials=None):
+def catalogue(objs, shapes=(), poses=None, char=0, swing=b'', materials=None, steady=False):
     """the .cat: which object is which part of the body, the shapes of the hands and the face, and the materials by their shine colour"""
     r = pad(bytes(0x18) + slot_table(objs), 4)
     cmds = [(0x1000200, 0x18)]
+    if steady:                      # the arms do not take part in the twist of the hands and the chest, which the cloth on them does not follow
+        cmds.append((0x1000300, 0))
     if poses:
         b, at, rec = pose_tables(len(r), poses)
         r += b
