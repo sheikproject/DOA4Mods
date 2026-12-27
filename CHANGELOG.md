@@ -2,6 +2,7 @@
 
 ## 1.28
 - Fixed random crashes on Xenia Edge.
+- Fixed updates and mod downloads not working on Xenia Edge.
 
 ## 1.26
 - Fixed random crashes when the game starts or when you press Start.
