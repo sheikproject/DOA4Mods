@@ -2106,6 +2106,16 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
     return TRUE;
 }
 
+/* the game's character select screen runs: its record (821B4E40) is the scene manager's current one. s_on_select alone is
+ * not enough: whoever backs out to the main menu reads no file that ends it, and LB / RB opened the editors there */
+static BOOL SelectScene(void)
+{
+    DWORD m = T(0x8310B618), recs;
+    signed char scene = *(volatile signed char *)m;
+    recs = G32(m + 0x44);
+    return scene >= 0 && MmIsAddressValid((void *)(recs + scene * 36 + 4)) && G32(recs + scene * 36 + 4) == T(0x82522950);
+}
+
 /* game thread, once per pad per frame */
 static void MenuInput(DWORD user, XINPUT_GAMEPAD *pad)
 {
@@ -2142,7 +2152,7 @@ static void MenuInput(DWORD user, XINPUT_GAMEPAD *pad)
         /* on character select, for the costume under that player's cursor: LB the Alpha-look
          * editor, RB the material editor */
         if (s_on_select && s_sel_on && (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) &&
-            !(pad->wButtons & XINPUT_GAMEPAD_BACK) && !s_fontFailed && !s_kbState) {
+            !(pad->wButtons & XINPUT_GAMEPAD_BACK) && !s_fontFailed && !s_kbState && SelectScene()) {
             DWORD p = user < 2 ? user : 0;
             if (EditorReady(p)) {
                 if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) EditorOpen(user, p);
@@ -2154,7 +2164,7 @@ static void MenuInput(DWORD user, XINPUT_GAMEPAD *pad)
         /* never an invisible editor holding the pad (no 2D pass, no font, no free sprite
          * slot: closed after about 1.5 s); closed as well when the cursor's costume changes
          * or character select ends */
-        if (++s_menuUndrawn > 90 || !s_on_select || G8(G_FIGHTER_SETUP + s_edPlayer * 0x9C + 0x41) != s_edChr ||
+        if (++s_menuUndrawn > 90 || !s_on_select || !SelectScene() || G8(G_FIGHTER_SETUP + s_edPlayer * 0x9C + 0x41) != s_edChr ||
             G8(G_FIGHTER_SETUP + s_edPlayer * 0x9C + 0x42) != s_edCos) {
             EditorClose();
         } else if (!s_kbState) {
