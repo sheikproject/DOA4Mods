@@ -23,6 +23,8 @@
 - Mod manager: the glasses of Ein, Bass, Jann Lee and Leon from the older games are no longer backwards, and Tengu holds his DOA2 Hard*Core staff correctly.
 - Mod manager: Ayane's long sleeves from DOA2 Hard*Core (aya01) are one piece again. They no longer open at the elbow.
 - Mod manager: Leifang's face and neck have the right color on her DOA2 Hard*Core costume lei02.
+- Mod manager: Move Up and Move Down work again. A costume now trades places with the one you see above or below it in the list.
+- Mod manager: The import window is much faster. It no longer freezes while a costume is being prepared, and importing several costumes takes less time.
 - Import these costumes again to get the changes.
 
 ## 1.28
