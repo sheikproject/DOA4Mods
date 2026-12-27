@@ -4,7 +4,7 @@ import struct
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 import afs
 from afsmap import AFS
@@ -355,4 +355,4 @@ class Skin:
 
 
 def dim(im, k=.35):
-    return ImageChops.multiply(im, Image.new('RGB', im.size, (int(255 * k),) * 3))
+    return im.point([(x * int(255 * k) + 127) // 255 for x in range(256)] * 3)
