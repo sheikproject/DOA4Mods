@@ -2,6 +2,7 @@
 and installing downloaded mods."""
 import io
 import json
+import os
 import re
 import shutil
 import stat
@@ -203,8 +204,13 @@ class Library:
 
     # -- files
     def mod_file(self, name):
-        p = self.folder / name.replace('\\', '/')
+        name = name.replace('\\', '/')
+        p = self.folder / name
+        if self.listing is not None and '/' not in name:
+            return p if name.lower() in self.listing else None
         return p if p.is_file() else None
+
+    listing = None      # the names and sizes of the files in the folder, while check() runs: asking for hundreds of files one by one is slow
 
     def part(self, part, ext):
         """a costume part by its game name, like the plugin's ResolvePart: (path or None, where)"""
@@ -758,6 +764,17 @@ class Library:
 
     # -- checks (doa4mods.c: ParseManifest, AddCostume, AddStage)
     def check(self):
+        try:
+            with os.scandir(self.folder) as d:
+                self.listing = {x.name.lower(): x.stat().st_size for x in d if x.is_file()}
+        except OSError:
+            pass
+        try:
+            return self._check()
+        finally:
+            self.listing = None
+
+    def _check(self):
         """[(level, section, text)]: 'stop' = the plugin refuses the whole file, 'out' = this one is
         left out, 'warn'"""
         out, have, name = [], False, ''
@@ -942,7 +959,8 @@ class Library:
                         want = '.'.join((self.hair_items(s)[k][side == 'cat2'], side[:3])).replace('.%s.%s' % (side[:3], side[:3]), '.' + side[:3])
                     yield 'out', 'the file %s is missing' % want
                     return
-                size[side] = (p.stat().st_size + 2047) & ~2047 if p else 0
+                n = self.listing.get(p.name.lower()) if p and self.listing and p.parent == self.folder else None
+                size[side] = ((p.stat().st_size if n is None else n) + 2047) & ~2047 if p else 0
             big = too_big(size)
             if big:
                 yield 'out', big
