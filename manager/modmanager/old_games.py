@@ -1,5 +1,7 @@
 """The Import window: costumes of DOA2 Ultimate, DOA3 and DOA2 Hard*Core for DOA4, shown on the model viewer before they are added."""
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog
 
@@ -7,6 +9,7 @@ import gamedata as G
 import mods as M
 import olddisc
 import shine
+from convert import Converter
 
 WHITE, YELLOW, GREEN, RED = (240, 244, 244), (255, 214, 90), (124, 252, 124), (255, 112, 112)
 
@@ -48,7 +51,8 @@ class OldGames:
             if e:
                 return self.say(str(e) if isinstance(e, ValueError) else 'The files could not be read: %s' % e, RED, 10)
             self.toast = None
-            self.old = dict(costumes=found, on=[], made={}, asked=set(), hair=0)
+            self.old_end()
+            self.old = dict(costumes=found, on=[], made={}, asked=set(), hair=0, helpers=Converter(paths), lock=threading.Lock(), locks={})
             self.old_fighters()
         self.later(lambda: olddisc.costumes(paths), done)
 
@@ -154,42 +158,75 @@ class OldGames:
         if len(self.old_groups()) > 1:
             self.old_fighters(group)
 
-    def old_convert(self, c):
-        """-> [(name, tpr path, cat path)] in the cache folder, the costume and its hairstyles, or the reason it did not work"""
-        made = self.old['made']
-        if c.key not in made:
-            d = self.cache / 'import'
-            d.mkdir(parents=True, exist_ok=True)
-            try:
-                had, paths = list(c.others), []
-                for stem, tpr, cat in c.files():
-                    paths.append((stem, d / (stem + '.tpr'), d / (stem + '.cat')))
-                    paths[-1][1].write_bytes(tpr)
-                    paths[-1][2].write_bytes(cat)
-                made[c.key] = paths
-                at = self.old['costumes'].index(c) + 1
-                self.old['costumes'][at:at] = [x for x in had if x not in c.others]       # not the same costume after all
-            except ValueError as e:
-                made[c.key] = str(e)
-        return made[c.key]
+    def old_convert(self, c, still=lambda: True):
+        """-> [(name, tpr path, cat path)] in the cache folder, the costume and its hairstyles, or the reason it did not work.
+        Several threads can ask at the same time; the work itself is done by other programs (convert.py)"""
+        old = self.old
+        with old['lock']:
+            lock = old['locks'].setdefault(c.key, threading.Lock())
+        with lock:
+            while c.key not in old['made']:
+                char = c.char
+                d = self.cache / 'import'
+                d.mkdir(parents=True, exist_ok=True)
+                try:
+                    r = old['helpers'].convert(c, d, still)
+                except ValueError as e:
+                    r = str(e), None
+                if r is None:
+                    return None
+                if c.char != char:      # another fighter was chosen meanwhile
+                    continue
+                if r[1] is not None:
+                    with old['lock']:
+                        lost, c.others = [x for x in c.others if x.name not in r[1]], [x for x in c.others if x.name in r[1]]
+                        at = old['costumes'].index(c) + 1
+                        old['costumes'][at:at] = lost       # not the same costume after all
+                old['made'][c.key] = r[0]
+            return old['made'][c.key]
 
     def old_show(self, c):
-        """converts a costume for the viewer, unless the list has moved on by then"""
+        """converts a costume for the viewer, unless the list has moved on by then. The one below it is next"""
+        at = self.modal['costumes'].index(c)
+        self.old_ask(c)
+        if c.key in self.old['made'] and at + 1 < len(self.modal['costumes']):
+            self.old_ask(self.modal['costumes'][at + 1])
+
+    def old_ask(self, c):
         old = self.old
         if c.key in old['made'] or c.key in old['asked']:
             return
         old['asked'].add(c.key)
 
         def wanted():
-            return self.old is old and self.modal and self.modal.get('shown') is c
+            m = self.modal
+            if self.old is not old or not m or m['kind'] != 'old' or not m.get('shown') or c not in m['costumes']:
+                return False
+            return 0 <= m['costumes'].index(c) - m['costumes'].index(m['shown']) < 2
 
         def done(r, e):
             old['asked'].discard(c.key)
+            if self.old is not old:
+                return
             if e:
                 old['made'][c.key] = 'The file could not be read: %s' % e
-            if self.old is old and self.modal and self.modal['kind'] == 'old':
+            if self.modal and self.modal['kind'] == 'old':
                 self.old_rows()
-        self.later(lambda: self.old_convert(c) if wanted() else None, done)
+
+        def job():
+            try:
+                r = self.old_convert(c, wanted), None
+            except Exception as e:      # shown to the user
+                r = None, e
+            self.results.put((done, r))
+        threading.Thread(target=job, daemon=True).start()
+
+    def old_end(self):
+        """the import window was closed"""
+        if self.old:
+            self.old['helpers'].stop()
+            self.old = None
+            shutil.rmtree(self.cache / 'import', ignore_errors=True)
 
     def old_model(self):
         """what the viewer shows while the list is open"""
@@ -210,33 +247,34 @@ class OldGames:
         todo = [c for c in old['costumes'] if c.key in old['on']]
         if not todo:
             return self.say('Select a costume first', YELLOW)
-        self.modal = dict(kind='menu', title='IMPORT', lines=['Importing %d costume%s...' % (len(todo), 's' * (len(todo) > 1))], items=[], sel=0, must=True)
+        n = len(todo)
+        m = self.modal = dict(kind='menu', title='IMPORT', lines=['Importing %d costume%s...' % (n, 's' * (n > 1))], items=[], sel=0, must=True)
         self.dirty = True
 
         def job():
             made, bad = [], []
-            for c in todo:
-                r = self.old_convert(c)
-                (bad if isinstance(r, str) else made).append((c, r))
+            with ThreadPoolExecutor(old['helpers'].count) as ex:
+                for i, (c, r) in enumerate(zip(todo, ex.map(self.old_convert, todo))):
+                    if isinstance(r, str):
+                        bad.append((c, r))
+                    else:
+                        made.append(M.add_costume(self.lib, c.char, [(k, a.read_bytes(), b.read_bytes()) for k, a, b in r]))
+                    if n > 1:
+                        m['lines'] = ['Importing %d costumes... %d of them done' % (n, i + 1)]
+                        self.results.put((lambda *_: None, (None, None)))       # draw it
             return made, bad
 
         def done(r, e):
             self.modal = None
+            self.old_end()
+            self.changed()
             if e:
                 return self.say('The import did not work: %s' % e, RED, 10)
-            made, bad = r
-            names = []
-            for c, paths in made:
-                name = self.do(lambda: M.add_costume(self.lib, c.char, [(n, a.read_bytes(), b.read_bytes()) for n, a, b in paths]))
-                if not name or name is True:
-                    break
-                names.append(name)
+            names, bad = r
             if names:
                 self.show_added(names)
                 text = '%d costume%s added%s' % (len(names), 's' * (len(names) > 1), ': ' + ', '.join(names) if len(names) < 5 else '')
                 self.say(text + ('. These did not work: ' + ', '.join(c.title for c, _ in bad) if bad else ''), YELLOW if bad else GREEN, 10)
             elif bad:
                 self.say('%s: %s' % (bad[0][0].title, bad[0][1]), RED, 10)
-            shutil.rmtree(self.cache / 'import', ignore_errors=True)
-            self.old = None
         self.later(job, done)
