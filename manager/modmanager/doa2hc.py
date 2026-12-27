@@ -134,6 +134,8 @@ def light(stored, rec, lit, picture):
 
 
 STILL = {('hik03', 1): 30}     # {part: picture} of a still copy of a moving piece (Helena's bow): only for the low detail body
+# {(costume, part, material): the material whose light it has}. The skin of Leifang's face is stored with the shine of her dress
+SAME_LIGHT = {('lei02', 1, 0): (4, 0), ('lei02', 1, 1): (4, 0)}
 GLOW = {'zac02': {4}}         # the light of Zack's alien costume: only drawn while he taunts
 
 
@@ -151,10 +153,11 @@ class Model:
         for k, (o, end) in enumerate(zip(at, at[1:] + [table])):
             self.part(d, k, o, end)
         # the materials the game changes; every other one of the model with the same shine follows, as in DOA3
+        self.shine.update({(k, i): self.shine[v] for (who, k, i), v in SAME_LIGHT.items() if who == name})
         self.like, self.clear = {}, {t for p in self.parts for _, t, thin, *_ in p.raw if thin}
         for k, p in enumerate(self.parts):
             for *_, h, shine, _ in p.raw:
-                if (k, h) in self.shine:
+                if (k, h) in self.shine and (name, k, h) not in SAME_LIGHT:
                     self.like.setdefault(shine, self.shine[k, h])
         for k, p in enumerate(self.parts):
             p.meshes = [] if k in self.skip else self.meshes(k, p, p.raw)
@@ -339,7 +342,7 @@ class Body(D.Cat3):
         self.main = {s: k for s, k in enumerate(t['body']) if k is not None}
         self.main.update(zip((17, 21), t['eyes']))
         self.twist, self.low, self.same, self.extra, self.copies, self.twists, self.commands, self.bone = [], {}, [], [], [], {}, {}, {}
-        self.left = 0
+        self.left, self.sleeves, self.pairs = 0, [], {}
         self.d, self.b = self.records()
         self.links = self.joint_records()
         self.turn()
@@ -373,7 +376,7 @@ class Body(D.Cat3):
         return out
 
     def ends(self):
-        return [(k, a, b, {}) for k, a, b, *_ in self.links]
+        return [(k, a, b, {}) for k, a, b, *_ in self.links + self.sleeves + [(q[-1][1], *q[1:3]) for q in self.sleeves]]
 
     def place(self):
         """the pieces between two joints: the game works their points out, the model only has room for them"""
@@ -407,7 +410,7 @@ class Body(D.Cat3):
             self.shares.append((k, a, b, share))
 
     def joints(self):
-        return self.shares
+        return self.shares + [q[:4] for q in self.sleeves]
 
     def records(self):
         """the movement as DOA2 Ultimate stores it: its records have the same numbers in other places. -> (bytes, where they start)"""
@@ -486,52 +489,67 @@ class Body(D.Cat3):
             return 1, r + struct.pack('<7I', anchor, *w)
 
         def sleeve(o):
-            """a sleeve that hangs on two parts of the arm (flag 1). A cloth of DOA4 has one joint: the sleeve becomes two pieces,
-            both with the strips at the elbow"""
+            """a sleeve that hangs on two parts of the arm (flag 1). A cloth of DOA4 has one joint, so the strips of each half are a
+            cloth of their own. Both write into one piece between the two joints: nothing can open at the elbow. The low detail body
+            has no pieces between joints: there each half is a piece that goes on to the elbow"""
             fore, part, rows = d[o + 1], d[o + 3], d[o + 4]
             c = np.frombuffer(d, '<f4', 4 * (rows + 1), b + u32(d, o + 0xE0)).reshape(-1, 4)
             gap = int(np.flatnonzero(c[:, 0] == 99)[0])
             c = c[c[:, 0] != 99].copy()
             m, p, at, up = self.m, self.m.parts[part], D.places(joints(self.name[:3])), fore + 4
-            end, sign = at[fore] - at[up], D.TURN[fore]
-            along = p.pos @ sign.T @ (end / np.linalg.norm(end))       # how far from the elbow
-            q, number, new = Part(), {}, []
-            edge = along[[v for w in self.rows(o, (gap, rows - 1)) for v in w]].max() + 1e-3
-            centre = p.pos[[v for w in self.rows(o, range(rows)) for v in w]].mean(0)
+            end, sign, turn = at[fore] - at[up], D.TURN[fore], D.TURN[up].T
+            strips = [set(w) for w in self.rows(o, range(rows))]
+            swings, upper, meets = set().union(*strips), set().union(*strips[gap:]), strips[0] | strips[gap - 1]
+            # what does not swing, like its upper edge, stays with the half of the arm it lies on
+            upper |= set(np.flatnonzero(p.pos @ sign.T @ end < -1e-3).tolist()) - swings
+            centre, whole, halves = p.pos[sorted(swings)].mean(0), [], ([], [])
             for i, (strip, tex, thin, both, style) in enumerate(p.meshes):
-                if not set(strip) & {v for w in self.rows(o, range(rows)) for v in w}:
+                if not set(strip) & swings:
                     continue
-                one, two = [], []
-                for t in D.triangles(strip):
-                    # only the outer side is drawn: the walls of a hanging sleeve touch, and the inside of one would show through the other
-                    if thin and p.nrm[t].mean(0) @ (p.pos[t].mean(0) - centre) < 0:
-                        continue
-                    (two if along[t].max() < edge else one).append(t)
-                p.meshes[i] = (joined(one), tex, thin, both and not thin, style)
-                new.append((joined([[number.setdefault(v, len(number)) for v in t] for t in two]), tex, thin, both and not thin, style))
-            p.meshes, new = [x for x in p.meshes if x[0]], [x for x in new if x[0]]
-            # the points inside the arm that both pieces have go to the joint too
-            swings = {v for w in self.rows(o, range(rows)) for v in w}
-            here = lambda v: tuple(np.round(p.pos[v], 4))
-            both = {here(v) for v in set(number) - swings} & {here(v) for x in p.meshes for v in set(x[0]) - swings - {0xFFFF}}
-            for v in [v for v in range(len(p.pos)) if v not in swings and here(v) in both]:
-                p.pos[v] = 0
-            v = list(number)
-            turn = D.TURN[up].T
-            q.pos = (p.pos[v] @ sign.T + end) @ turn.T
-            q.nrm, q.uv, q.meshes, q.raw = p.nrm[v] @ sign.T @ turn.T, p.uv[v], new, []
-            m.parts.append(q)
-            m.places.append({})
-            middle = c[[rows - 1, *range(gap + 1)]] * 1
-            middle[[0, -1], 2] = 0                                      # the elbow, seen from both sides
-            top = c[gap:].copy()
-            top[[0, -1], 2] = np.linalg.norm(end) * np.sign(top[0, 2])
-            side = [(c[k, 1], 0.) for k in (rows - 1, gap)]              # both pieces lean the same way there
-            return [cloth(o, fore, [rows - 1, *range(gap + 1)], middle, None, None, side),
-                    cloth(o, up, list(range(gap, rows)), top, len(m.parts) - 1, number, side[::-1])]
+                # only the outer side is drawn: the walls of a hanging sleeve touch, and the inside of one would show through the other
+                faces = [t for t in D.triangles(strip) if not thin or p.nrm[t].mean(0) @ (p.pos[t].mean(0) - centre) >= 0]
+                look = tex, thin, both and not thin, style
+                p.meshes[i] = ([], *look)
+                whole.append((faces, look))
+                halves[0].append(([t for t in faces if not set(t) <= upper], look))
+                halves[1].append(([t for t in faces if set(t) & upper and set(t) <= upper | meets], look))
+            p.meshes = [x for x in p.meshes if x[0]]
+            # the points of the whole sleeve, and once more those of the forearm's strips at the elbow: there they hang from the elbow
+            used = sorted({v for faces, _ in whole for t in faces for v in t} | swings)
+            upper &= set(used)
+            number = {v: i for i, v in enumerate(used)}
+            spare = {v: len(used) + i for i, v in enumerate(sorted(meets))}
 
-        def cloth(o, bone=None, pick=None, middles=None, own_part=None, number=None, side=None):
-            """pick, middles: only these rows, with these middles; own_part, number: in this part, with these numbers"""
+            def piece(v, meshes, to, back=True):
+                q = Part()
+                q.pos, q.nrm = p.pos[v], p.nrm[v]
+                if back:                    # it counts from the upper arm
+                    q.pos, q.nrm = (q.pos @ sign.T + end) @ turn.T, q.nrm @ sign.T @ turn.T
+                q.uv, q.raw = p.uv[v], []
+                q.meshes = [(joined([[to[x] for x in t] for t in faces]), *look) for faces, look in meshes if faces]
+                m.parts.append(q)
+                m.places.append({})
+                return len(m.parts) - 1
+            every = used + sorted(meets)
+            hung = {**{v: number[v] for v in upper}, **spare}
+            both = piece(every, whole, number)
+            ids = sorted(hung.values())
+            low = [piece(used, halves[0], number, False), piece([every[i] for i in ids], halves[1], {v: ids.index(i) for v, i in hung.items()})]
+            self.sleeves.append((both, up, fore, {number[v]: 1. for v in used if v not in upper}, low))
+            self.same.append((both, low[1]))
+            self.pairs[low[1]] = ids
+            middle, top = c[[rows - 1, *range(gap + 1)]] * 1, c[[gap - 1, *range(gap, rows), 0]] * 1
+            middle[[0, -1], 2] = 0                                      # the elbow, seen from both sides
+            top[[0, -1], 2] = np.linalg.norm(end) * np.sign(top[1, 2])
+            side = [(c[k, 1], 0.) for k in (rows - 1, gap)]              # both halves lean the same way there
+            hand = [rows - 1, *range(gap + 1)]
+            return [cloth(o, fore, hand, middle, both, number, side, True),
+                    cloth(o, up, [gap - 1, *range(gap, rows), 0], top, both, hung, side[::-1]),
+                    cloth(o, fore, hand, middle, low[0], number, side)]
+
+        def cloth(o, bone=None, pick=None, middles=None, own_part=None, number=None, side=None, trim=False):
+            """pick, middles: only these rows, with these middles; own_part, number: in this part, with these numbers; trim: without the
+            first and the last strip, in a piece that counts from the joint before"""
             first, own, _, part, rows, cols, _, flags = d[o:o + 8]
             down, across, lean = struct.unpack_from('<12f', d, o + 0x30), struct.unpack_from('<16f', d, o + 0xA0), struct.unpack_from('<16i', d, o + 0x60)
             centres, words, caps = u32(d, o + 0xE0, 3)
@@ -553,8 +571,9 @@ class Body(D.Cat3):
                     across[k] = struct.unpack_from('<f', numbers)[0] + .6 * abs(side[k][0]) / cols
                 if own == 10:
                     numbers = numbers[:20] + struct.pack('<f', -struct.unpack_from('<f', numbers, 20)[0]) + numbers[24:]
-            w[4] = vertices(words, part, rows * cols, [r * cols + k for r in pick for k in range(cols)] if pick else None, number)
-            rows = len(c)
+            here = slice(1, -1) if trim else slice(None)
+            w[4] = vertices(words, part, rows * cols, [r * cols + k for r in pick[here] for k in range(cols)] if pick else None, number)
+            across, rows = across[here], len(c[here])
             w[0] = put(struct.pack('<%df' % cols, *(down + (0,) * 16)[:cols]))
             if any(v != 99 for v in across):
                 w[1] = put(struct.pack('<%df' % rows, *[struct.unpack_from('<f', numbers)[0] if v == 99 else v for v in across[:rows]]))
@@ -570,14 +589,17 @@ class Body(D.Cat3):
                     q[0], q[-1] = side
                     c = c.copy()
                     c[[0, -1], :2] = 0           # they hang from the joint itself, which stays where it is for both however the arm bends
-                w[2] = put(np.round(np.arctan2(q[:, 0], q[:, 1]) * 0x8000 / np.pi).astype('<i4').tobytes())
+                w[2] = put(np.round(np.arctan2(q[here, 0], q[here, 1]) * 0x8000 / np.pi).astype('<i4').tobytes())
             # the same switches with other numbers: strips keep apart, both ends touch the body, first strip without its neighbours,
             # the middles are points of the model
             new = sum(b for a, b in ((0x40, 0x10), (0x10, 4), (4, 2), (0x20, 8)) if flags & a)
             if new & 8:
                 at = [self.m.places[part][v & ~1][0] for v in u32(d, b + u32(d, o + 0xF8), rows)]
                 w[7] = put(struct.pack('<%dI' % (rows + 1), *[32 * v for v in at], 0xFFFFFFFF))
-            w[3], w[5] = put(c.astype('<f4').tobytes()), capsules(caps)
+            w[3], w[5] = put(c[here].astype('<f4').tobytes()), capsules(caps)
+            if trim:                        # how far each point is from its place in the cloth: doaimport.py puts the numbers in
+                new |= 0x80
+                w[9] = put(struct.pack('<8f', 0, 0, 0, 0, 999, 0, 0, 0) * (rows * cols))
             # the game only draws the leaf of the fan when its record says so: it belongs to no joint
             return 2, bytes((first, axis, bone, int(bone == 128), part if own_part is None else own_part, rows, cols, 0xFF)) + struct.pack('<I', new) + numbers + struct.pack('<10I', *w)
 
