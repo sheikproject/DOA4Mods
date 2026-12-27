@@ -165,7 +165,7 @@ Press **Y** to open the update window, then **A** to install the new version. Th
 
 The old version stays next to the new one as `doa4mods.xex.bak`.
 
-The plugin only connects to GitHub to look for updates. To turn this off, open `doa4mods_update.txt` in your `DOA4Mods` folder and change `check 1` to `check 0`.
+The plugin connects to GitHub to look for updates and news, and to GameBanana for its mods. To turn off updates and news, open `doa4mods_update.txt` in your `DOA4Mods` folder and change `check 1` to `check 0`.
 
 The mod manager looks for updates when it starts. You can turn that off in **Options > Updates**.
 
@@ -182,6 +182,8 @@ New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Ble
 | Where | Buttons | What it does |
 |---|---|---|
 | Main menu | Y | What's new and updates (Rev 1 only) |
+| Main menu | LB, RB | Change the mod in the new mods window (Rev 1 only) |
+| Main menu | X | Open that mod in the Mods menu (Rev 1 only) |
 | Character select | LB | Alpha Editor |
 | Character select | RB | Material Editor |
 | During a match | Click both sticks | Open or close Photo Mode |
