@@ -4,8 +4,10 @@ DOA4 kept most of DOA2 Ultimate's costume format: the same joints, the same shap
 hair, skirts and accessories. So every part is carried over as it is, and only the way it is stored changes."""
 import copy
 import math
+import random
 import struct
 import zlib
+from functools import lru_cache
 
 import numpy as np
 
@@ -109,24 +111,12 @@ def _stream(seed, n):
     s = [seed]
     for i in range(1, 624):
         s.append(1812433253 * (s[-1] ^ s[-1] >> 30) + i & 0xFFFFFFFF)
-    s, out = np.array(s, np.uint32), []
-
-    def mix(a, b, c):
-        y = a & np.uint32(0x80000000) | b & np.uint32(0x7FFFFFFF)
-        return c ^ y >> np.uint32(1) ^ np.where(b & 1, np.uint32(0x9908B0DF), np.uint32(0))
-    for _ in range((n + 623) // 624):
-        s[0:227] = mix(s[0:227], s[1:228], s[397:624])
-        s[227:454] = mix(s[227:454], s[228:455], s[0:227])
-        s[454:623] = mix(s[454:623], s[455:624], s[227:396])
-        s[623:] = mix(s[623:], s[:1], s[396:397])
-        out.append(s.copy())
-    y = np.concatenate(out)[:n]
-    y ^= y >> np.uint32(11)
-    y ^= (y & np.uint32(0xFF3A58AD)) << np.uint32(7)
-    y ^= (y & np.uint32(0xFFFFDF8C)) << np.uint32(15)
-    return (y ^ y >> np.uint32(18)) + np.uint32(0x31415926)
+    r = random.Random()                 # the game uses the same generator as Python: the Mersenne Twister
+    r.setstate((3, (*s, 624), None))
+    return np.frombuffer(r.randbytes(4 * n), '<u4') + np.uint32(0x31415926)
 
 
+@lru_cache(8)
 def plain(b):
     """a file of the disc as the game reads it. Files that are not scrambled come back as they are"""
     if len(b) < 32:
@@ -651,10 +641,10 @@ class Swing:
         """the record that makes a low detail piece move like the full one, for costumes that do not have it"""
         p, q, moves = self.cat.m.parts[part].pos, self.cat.m.parts[low].pos, self.swings[part]
         (a, base, full), (z, base2, small) = self.where[part], self.where[low]
-        known, out = getattr(self.cat, 'pairs', {}).get(low), {}      # two points can share one place
+        out = {}
         for v, x in enumerate(q):
             d = ((p - x) ** 2).sum(1)
-            near = known[v] if known else int(d.argmin())
+            near = int(d.argmin())
             if near in moves and d[near] < .05 ** 2:
                 out.setdefault(near, []).extend(small.places(v + base2))
         if not out:
@@ -717,10 +707,7 @@ class Swing:
             m = rows * cols
             if f & 0x180 and p[9]:
                 points, m = self.lists(p[9], m)
-                for k, a, bone, _, _ in getattr(self.cat, 'sleeves', ()):
-                    if k == part and bone == d[r + 2]:      # its piece counts from the joint before
-                        points = struct.pack('>8f', *(self.fit.new[bone] - self.fit.new[a]), 0, 999, 0, 0, 0) * m
-                w[9] = self.put(('points', p[9], rows * cols, part, d[r + 2]), points)
+                w[9] = self.put(('points', p[9], rows * cols), points)
             w[4] = self.put(('words', p[4], part), self.words(p[4], m, part)[0] + b'\xff' * 4)
             w[5] = self.shapes(p[5]) or 0
             w[8] = self.put(('limb', p[8]), self.limb(p[8], d[r + 2])) if p[8] else 0
@@ -1527,7 +1514,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
             P.append(move(p.pos))
             N.append(p.nrm)
             U.append(p.uv)
-            if tier == W.HIGH and (not bones or k in halves):
+            if tier == W.HIGH and not bones:
                 where.setdefault(k, (name, base))
             elif tier == W.LOW:
                 where.setdefault(k, (name, base))
@@ -1559,7 +1546,6 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
         return lambda p: fit(s, p)
     body = {s: k for s, k in c.main.items() if s in SLOTS and full(k)}
     joints = c.joints()
-    halves = {k: ((b, q[0]), (a, q[1])) for k, a, b, _, q in getattr(c, 'sleeves', ())}     # sleeves on two joints: their low detail pieces
     for k, a, b, v, p in c.copies:
         m.parts[k].pos[v] = p + old[b] - old[a]
     extra = {}                          # pieces that only follow the twist of the forearm
@@ -1567,7 +1553,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
         if s in SLOTS and full(k):
             extra.setdefault(s, []).append(k)
             body.setdefault(s, k)
-    have = set(body.values()) | {k for q in extra.values() for k in q} | {j[0] for j in joints} | {k for _, k in c.extra} | {k for q in halves.values() for _, k in q}
+    have = set(body.values()) | {k for q in extra.values() for k in q} | {j[0] for j in joints} | {k for _, k in c.extra}
     for k, s in Swing.parts_worn(c):
         s = SAME.get(s, s)
         if k not in have and s in body and full(k):
@@ -1650,9 +1636,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
                 low[s] = [(again_as_low(q), on(s)) for q in [k] + [q for q in extra.get(s, ()) if q != k]]
         for (a, b), ks in pairs.items():
             if a in low:
-                low[a] += [(again_as_low(k), lambda p, a=a, b=b, w=w: fit.between(a, b, w, p)) for k, w in ks if k not in halves]
-        for s, k in (x for q in halves.values() for x in q):
-            low[s].append((k, on(s)))
+                low[a] += [(again_as_low(k), lambda p, a=a, b=b, w=w: fit.between(a, b, w, p)) for k, w in ks]
     for tier, tag in ((W.LOW, 'low '), (W.SHADOW, 'shadow ')):
         for s in ORDER:
             if s in low:
@@ -1697,7 +1681,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     if swing.left and not only:
         say('Movement that DOA4 does not have was left out: %d' % len(swing.left))
     shapes = moving(m, c, where, {o.name: o for o in objs}, fit)
-    return W.model(objs, images), W.catalogue(objs, shapes, poses(c, shapes, char), char, block, materials)
+    return W.model(objs, images), W.catalogue(objs, shapes, poses(c, shapes, char), char, block, materials, getattr(c, 'steady', False))
 
 
 def relight(objs, block):
@@ -1745,9 +1729,6 @@ def relight(objs, block):
             for k in range(rows):
                 x, y, z = struct.unpack_from('>3f', block, w[3] + 16 * k)
                 at += [(x, y - steps[k] * (n + 1), z) for n in range(cols)]
-            if u(r + 12)[0] & 0x80:         # its piece counts from another joint
-                off = struct.unpack_from('>3f', block, u(r + 0x5C)[0])
-                at = [tuple(np.add(v, off)) for v in at]
             words = w[4]
         for p, g in zip(at, groups(words, len(at))):
             hang.setdefault(i, {}).update((v, p) for v in g)
