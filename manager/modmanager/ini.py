@@ -90,7 +90,17 @@ class Ini:
     def lines(self):
         return self.text.splitlines(True)
 
+    read = None, ()      # the text the sections below are from
+
     def sections(self):
+        text, out = self.read
+        if text is not self.text:
+            text = self.text
+            out = self.parse()
+            self.read = text, out
+        return list(out)
+
+    def parse(self):
         out, cur, group, blank = [], None, '', True
         for n, raw in enumerate(self.lines()):
             s = _strip(raw)
