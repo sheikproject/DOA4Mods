@@ -1,5 +1,8 @@
 # Changes
 
+## 1.28
+- Fixed random crashes on Xenia Edge.
+
 ## 1.26
 - Fixed random crashes when the game starts or when you press Start.
 - Fixed added songs staying silent on some starts of the game.
