@@ -21,6 +21,8 @@
 - Mod manager: Zack's alien costumes from the older games have the light on the antenna when he taunts, and the picture on his chest moves (DOA2 Ultimate and DOA3).
 - Mod manager: the preview can play texture animations and show taunt effects, like the antenna light and the blue fire of Zack. The buttons are under the preview when the costume has them.
 - Mod manager: the glasses of Ein, Bass, Jann Lee and Leon from the older games are no longer backwards, and Tengu holds his DOA2 Hard*Core staff correctly.
+- Mod manager: Ayane's long sleeves from DOA2 Hard*Core (aya01) are one piece again. They no longer open at the elbow.
+- Mod manager: Leifang's face and neck have the right color on her DOA2 Hard*Core costume lei02.
 - Import these costumes again to get the changes.
 
 ## 1.28
