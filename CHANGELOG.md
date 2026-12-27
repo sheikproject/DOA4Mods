@@ -4,6 +4,7 @@
 - The main menu shows the 5 newest mods from GameBanana, with their pictures. LB and RB change the mod, and X opens it in the Mods menu.
 - News about doa4mods slides over the main menu.
 - Taunt effects for every fighter, not only Zack: costumes can have the antenna light or the blue fire. A taunt turns the effect on or off, and a hit turns it off.
+- LB and RB no longer open the Alpha Editor and the Material Editor in the main menu after you leave the character select screen.
 - Mod manager: Hayate and Ein have the right pictures. They were swapped.
 - Mod manager: the preview shows the whole chains of Bass and Ein, not one floating link.
 - Mod manager: the preview shows the casino guest from the game's story, not a wrong model.
