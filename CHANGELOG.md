@@ -1,5 +1,23 @@
 # Changes
 
+## 1.30
+- Mod manager: Hayate and Ein have the right pictures. They were swapped.
+- Mod manager: the preview shows the whole chains of Bass and Ein, not one floating link.
+- Mod manager: the preview shows the casino guest from the game's story, not a wrong model.
+- Mod manager: the texture editor can show the UV layout. Press UV under the picture.
+- Mod manager: a picture with transparency keeps all of it when you import it over a DXT1 texture. Before, the invisible parts turned black.
+- Mod manager: changing a texture no longer leaves the old picture in its mipmaps. Most stages and a few costumes have them.
+- Mod manager: the preview shows Tengu's wings and fan, and no longer shows two necks on some costumes.
+- Mod manager: Tengu from DOA2 Hard*Core has whole wings, and the fan has its leaf and sits right in his hand.
+- Mod manager: Tengu's skirt hangs straight in the preview, and his wings from DOA2 Ultimate have the same light everywhere.
+- Mod manager: Helena's loose trousers from DOA3 and DOA2 Ultimate no longer tear open at the knees and hips, and her legs no longer come through them.
+- Mod manager: loose clothes from DOA3 and DOA2 Ultimate move only as far as they did in those games.
+- Mod manager: the empty part around Tengu's fan no longer cuts off his hair.
+- Mod manager: Zack's alien costumes from the older games have the light on the antenna when he taunts, and the picture on his chest moves (DOA2 Ultimate and DOA3).
+- Mod manager: the preview can play texture animations and show taunt effects, like the antenna light and the blue fire of Zack. The buttons are under the preview when the costume has them.
+- Mod manager: the glasses of Ein, Bass, Jann Lee and Leon from the older games are no longer backwards, and Tengu holds his DOA2 Hard*Core staff correctly.
+- Import these costumes again to get the changes.
+
 ## 1.28
 - Fixed random crashes on Xenia Edge.
 - Fixed updates and mod downloads not working on Xenia Edge.
