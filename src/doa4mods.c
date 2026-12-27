@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.26"
+#define PLUGIN_VERSION  "1.28"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -7078,8 +7078,8 @@ static void InstallNextBgm(void)
     WriteCode(at + 0, Lis(11, (DWORD)NextBgm));
 }
 
-#if defined DOA4_XENIA || defined DOA4_TITLE
-#define GAME_WAITS               /* the game's main thread is in DllMain, before the game's own code runs */
+#ifdef DOA4_TITLE
+#define GAME_WAITS               /* the game's main thread waits until the game is patched */
 #endif
 static volatile LONG s_patched;  /* PatchGame is through: DllMain may return, the game may start */
 
@@ -7251,8 +7251,13 @@ static void AddedText(char *to, DWORD size, long costumes)
 static void KeepCrashFilter(void);
 static DWORD WINAPI MainThread(LPVOID param)
 {
-    BOOL inGame = FALSE, done = FALSE, ignored = FALSE;
-    DWORD waitStart = 0;
+    static BOOL inGame, done, ignored;
+    static DWORD waitStart;
+    static char msg[96];
+#ifdef DOA4_XENIA
+    /* DllMain has called this once already (param 1): the tables are made and the game is patched */
+    if (!param && inGame) goto run;
+#endif
     (void)param;
     /* big tables on the heap: the plugin image must end before RB3ELoader (0x91C60000) */
     s_files = (ModFile *)MemAlloc(MAX_MOD_FILES * sizeof *s_files);
@@ -7276,7 +7281,13 @@ static DWORD WINAPI MainThread(LPVOID param)
     memset(s_files, 0, MAX_MOD_FILES * sizeof *s_files);
     memset(s_mp, 0, MAX_MAT_PARTS * sizeof *s_mp);
     memset(s_touch, 0, 4 * MAT_TOUCH * sizeof(MatTouch));
+#ifdef DOA4_XENIA
+run:
+#endif
     s_logThread = GetCurrentThreadId();
+#ifdef DOA4_XENIA
+    if (!param && msg[0]) Notify(msg);
+#endif
     for (;;) {
         DWORD tid = XamGetCurrentTitleId();
         if (tid == DOA4_TITLE_ID) {
@@ -7305,13 +7316,12 @@ static DWORD WINAPI MainThread(LPVOID param)
                 if (b == NUM_BUILDS) SetBuild(BUILD_REV1);
                 else Log("game: %s", BUILD_NAME[b]);
                 if (b < NUM_BUILDS) {
-                    char msg[96];
                     long added = PatchGame();
                     LogFlush();
                     __lwsync();
                     s_patched = 1;
                     AddedText(msg, sizeof msg, added);
-                    Notify(msg);
+                    if (!param) Notify(msg);     /* (Xenia: once the plugin's thread runs) */
                     done = TRUE;
                 } else if (GetTickCount() - waitStart > 10000) {
                     Log("code or tables match no known DOA4 build - nothing patched");
@@ -7327,6 +7337,7 @@ static DWORD WINAPI MainThread(LPVOID param)
             }
             s_patched = 1;               /* also when nothing fits: the game goes on */
             KeepCrashFilter();           /* again each pass: the game may set its own */
+            if (param) return 0;         /* Xenia: DllMain's one pass */
             ServeRead();
             ReportUnfit();
             if (done && !ignored) MenuService();
@@ -7340,6 +7351,7 @@ static DWORD WINAPI MainThread(LPVOID param)
             inGame = done = FALSE;
             ResetState();
         }
+        if (param) return 0;
         LogFlush();
         /* quick while a read may be waiting, idle otherwise */
         Sleep(inGame ? (done ? 2 : 20) : 1000);
@@ -7391,9 +7403,8 @@ static void KeepCrashFilter(void) {}
 #endif
 
 #ifdef GAME_WAITS
-/* every hook has to be in before the game starts. Xenia compiles each game function when it first runs and never
- * looks at its words again; on a console (1.15) the game ran while its code was being changed, a random crash at
- * the start. 12 s at most: then as before */
+/* every hook has to be in before the game starts: on a console (1.15) the game ran while its code was being
+ * changed, a random crash at the start. 12 s at most: then as before */
 static void WaitPatched(void)
 {
     DWORD k, t0 = GetTickCount();
@@ -7431,6 +7442,13 @@ BOOL APIENTRY DllMain(HANDLE module, DWORD reason, LPVOID reserved)
 #ifdef DOA4_TITLE
         BOOL waits = MainWaits();
 #endif
+#ifdef DOA4_XENIA
+        /* 1.28: the game is patched right here. Xenia Edge compiles all of the game's code as soon as DllMain
+         * returns and never looks at its words again, and it holds the loader's lock during DllMain: up to 1.27
+         * DllMain waited for the plugin's thread, which waited for that lock, so after 12 s the game was compiled
+         * while the thread was still patching it. Some stubs then ran the old code (crash at 8288E578) */
+        MainThread((LPVOID)1);
+#endif
         /* THREAD_FLAGS: system thread (DashLaunch) or the game's own (patched default.xex) */
         if (ExCreateThread(&th, 0, &id, (PVOID)XapiThreadStartup, MainThread, NULL, THREAD_FLAGS | CREATE_SUSPENDED) == 0) {
             XSetThreadProcessor(th, 4);
@@ -7438,8 +7456,6 @@ BOOL APIENTRY DllMain(HANDLE module, DWORD reason, LPVOID reserved)
             CloseHandle(th);
 #ifdef DOA4_TITLE
             if (!waits) WaitPatched();
-#elif defined GAME_WAITS
-            WaitPatched();
 #endif
         }
     }

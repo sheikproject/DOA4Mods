@@ -297,11 +297,12 @@ static void NsCollision(DWORD self)
 
 static DWORD NsStepSound(DWORD self) { NsStage *n = NsOf(G32(self + 0x20)); return n ? n->steps : 0; }
 
-/* the edge fighters fall over, answered word for word as the bridge of Kyoto in Bloom does for the one above its water (class
- * 8229D748, wall kind 26, number 0; 1.26): +0x50 = 8 is tumbling over and down (the game's moves 4429.. with 51 frames), as at every
- * real drop of the game. 3, Ninja Hideout's answer (1.16 - 1.25), are 29 frames straight ahead: thrown through a door or a window.
- * +0xBC = it can be gone over, +0xC0 = 0 is no wall for who is knocked at it. Older exports have kind 23 with the numbers 0, 2,
- * 2B or 2D, or 26 with 0: all the same edge */
+/* the edge fighters fall over: open space, nothing stands on it (1.26). +0x50 picks the move of the fall. 8 (Kyoto's bridge, Seaside
+ * Market, Waterfall Valley, the balustrades of DOATEC Great Hall) goes OVER A RAILING: the body is put on the floor and lifted 0.7 m
+ * to get across. 3 (Ninja Hideout, 1.16 - 1.25) goes through a window. 4 is the plain free fall (moves 43F9..): the body keeps the
+ * height and the speed the hit gave it, the game's gravity takes it down past the edge. Kind 16, the river bank of Kyoto, only stops
+ * the fighters. +0xBC = it can be gone over, +0xC0 = 0 is no wall for who is knocked at it. The file has kind 26 with number 0;
+ * older exports have kind 23 with the numbers 0, 2, 2B or 2D: all the same edge */
 static DWORD NsFalls(DWORD self) { NsStage *n = NsOf(G32(self + 0x20)); return n && n->below[0]; }
 static DWORD NsDrop(DWORD self, DWORD edge)
 {
@@ -312,7 +313,7 @@ static DWORD NsDrop(DWORD self, DWORD edge)
 static DWORD NsEdgeKind(DWORD self, DWORD edge)
 {
     DWORD a = G8(edge + 6), b = G8(edge + 7);
-    if (NsDrop(self, edge)) return 8;
+    if (NsDrop(self, edge)) return 4;
     return a == 0x22 || a == 0x26 || a == 0x27 || b == 0x22 || b == 0x26 || b == 0x27 ? 8 : 0;
 }
 static DWORD NsEdgeOver(DWORD self, DWORD edge) { return NsEdgeKind(self, edge) != 0; }
@@ -321,7 +322,7 @@ static DWORD NsEdgeWall(DWORD self, DWORD edge)                 /* +C0; without 
     typedef DWORD (*AskFn)(DWORD self, DWORD edge);
     return NsFalls(self) ? !NsDrop(self, edge) : ((AskFn)T(0x8257FD78))(self, edge);
 }
-/* the bridge's answers for its number 0 (+C4 .. +FC) */
+/* the answers of the game's own drops into another stage (+C4 .. +FC) */
 static DWORD NsAskC4(DWORD self, DWORD k) { return !k && NsFalls(self); }
 static DWORD NsAskC8(DWORD self, DWORD k) { (void)k; return NsFalls(self); }
 static DWORD NsAskCC(DWORD self, DWORD k) { (void)k; return NsFalls(self); }
