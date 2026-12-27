@@ -5503,9 +5503,20 @@ static DWORD s_cw_long;
  * chain leads up there: where the thread is now (or, when that is higher up, where it last was). */
 static volatile DWORD s_gameSp;
 #pragma optimize("s", on)
+/* the frame above q (0: none that can be read) and the return address kept under it. The thread runs on while its stack
+ * is read, so every word is read once, and only what was checked is used */
+static DWORD FrameAbove(DWORD q, DWORD *ret)
+{
+    DWORD k;
+    if (!q || (q & 15) || !MmIsAddressValid((PVOID)q)) return 0;
+    k = *(volatile DWORD *)q;
+    if (k <= q || k - q > 0x4000 || (k & 15) || !MmIsAddressValid((PVOID)(k - 8)) || !MmIsAddressValid((PVOID)k)) return 0;
+    *ret = *(volatile DWORD *)(k - 8);
+    return k;
+}
 static DWORD StackTrail(DWORD from, DWORD top, const char *who)
 {
-    DWORD p, q, n, k, at;
+    DWORD p, q, n, k, at, ret[18];
     char line[200];
     for (p = from; p < top; p += 16) {
         if (!MmIsAddressValid((PVOID)p)) {
@@ -5513,17 +5524,14 @@ static DWORD StackTrail(DWORD from, DWORD top, const char *who)
             continue;
         }
         for (q = p, n = 0; q < top && n < 64; n++, q = k) {
-            k = G32(q);
-            if (k <= q || k - q > 0x4000 || (k & 15) || !MmIsAddressValid((PVOID)k)) break;
-            at = G32(k - 8);
-            if (at < 0x80040000 || at >= 0x8C000000 || (at & 3)) break;
+            if ((k = FrameAbove(q, &at)) == 0 || at < 0x80040000 || at >= 0x8C000000 || (at & 3)) break;
+            if (n < 18) ret[n] = at;
         }
         if (q < top || n < 2) continue;
-        for (q = p, k = at = 0; k < 18 && k < n + 4; k++) {
-            q = G32(q);
-            if (!MmIsAddressValid((PVOID)q)) break;
-            at += _snprintf(line + at, sizeof line - at - 1, " %08X", G32(q - 8));
-        }
+        /* up to four more above the main loop, by the same rules */
+        for (k = n + 4; n < k && n < 18 && (q = FrameAbove(q, &at)) != 0; n++) ret[n] = at;
+        if (n > 18) n = 18;
+        for (k = at = 0; k < n; k++) at += _snprintf(line + at, sizeof line - at - 1, " %08X", ret[k]);
         line[at] = 0;
         Log("           %s (stack %08X):%s", who, p, line);
         return p;
@@ -5544,8 +5552,7 @@ static void GameThreadTrail(void)
     f = G32(T(0x83100F28) + task * 0x1C + 8);
     if (!f || !MmIsAddressValid((PVOID)f) || !MmIsAddressValid((PVOID)(f + 0x34))) return;
     for (top = G32(f + 0x34) & ~15u, n = 0; n < 64 && MmIsAddressValid((PVOID)top); n++, top = k) {
-        k = G32(top);
-        if (k <= top || k - top > 0x4000 || (k & 15) || !MmIsAddressValid((PVOID)k)) break;
+        if ((k = FrameAbove(top, &f)) == 0) break;
     }
     _snprintf(who, sizeof who - 1, "its task %u", task), who[sizeof who - 1] = 0;
     if (n) StackTrail(top - 0x6000, top, who);
@@ -7401,7 +7408,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
     static volatile LONG once;
     if (ep && ep->ExceptionRecord && ep->ContextRecord && !InterlockedExchange(&once, 1)) {
         CONTEXT *c = ep->ContextRecord;
-        DWORD fp = (DWORD)c->Gpr1, i;
+        DWORD fp = (DWORD)c->Gpr1, i, ret;
         s_logBusy = 0;                   /* the crash may have hit inside Log */
         Log("CRASH: exception %08X at %08X (thread %08X)", ep->ExceptionRecord->ExceptionCode,
             (DWORD)ep->ExceptionRecord->ExceptionAddress, GetCurrentThreadId());
@@ -7415,10 +7422,8 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
             (DWORD)c->Gpr10, (DWORD)c->Gpr11, (DWORD)c->Gpr12);
         Log("CRASH: r28 %08X r29 %08X r30 %08X r31 %08X", (DWORD)c->Gpr28, (DWORD)c->Gpr29,
             (DWORD)c->Gpr30, (DWORD)c->Gpr31);
-        for (i = 0; i < 10 && fp && MmIsAddressValid((PVOID)fp) && MmIsAddressValid((PVOID)(G32(fp) - 8)); i++) {
-            fp = G32(fp);                /* back chain; each function keeps its LR at caller frame - 8 */
-            Log("CRASH: caller %u: %08X", i, G32(fp - 8));
-        }
+        for (i = 0; i < 10 && (fp = FrameAbove(fp, &ret)) != 0; i++)  /* back chain; each function keeps its LR at caller frame - 8 */
+            Log("CRASH: caller %u: %08X", i, ret);
         LogFlush();
         FlushTrace();                    /* what the game asked for just before */
         LogFlush();
