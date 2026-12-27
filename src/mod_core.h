@@ -19,7 +19,7 @@
 #define MM_TMP_OUT "_unpack.tmp"
 #define MM_OFF ";off "
 
-typedef struct { DWORD id, likes; char name[64], by[32], thumb[56]; BYTE installed; } GbMod;
+typedef struct { DWORD id, likes; char name[64], by[32], thumb[56], pic[56]; DWORD views, added; BYTE installed; } GbMod;
 typedef struct { DWORD id, size, added; char name[64], url[128], md5[36]; BYTE bad; } GbFile;
 typedef struct { char name[48], what[44]; BYTE off, stage, chr; } MmItem;
 
@@ -442,12 +442,13 @@ static BOOL GbList(void)
             if (!id || (m < s_gb + n && m->id == id)) continue;
             memmove(m + 1, m, (BYTE *)(s_gb + n++) - (BYTE *)m);
             memset(m, 0, sizeof *m);
-            m->id = id, m->likes = JsKeyNum(r, "_nLikeCount");
+            m->id = id, m->likes = JsKeyNum(r, "_nLikeCount"), m->views = JsKeyNum(r, "_nViewCount"), m->added = JsKeyNum(r, "_tsDateAdded");
             JsKeyStr(r, "_sName", m->name, sizeof m->name);
             JsKeyStr(JsKey(r, "_aSubmitter"), "_sName", m->by, sizeof m->by);
             if ((q = JsPics(r)) != NULL) {
                 JsKeyStr(q, "_sBaseUrl", s_gbBase, sizeof s_gbBase);
                 JsKeyStr(q, "_sFile220", m->thumb, sizeof m->thumb);
+                JsKeyStr(q, "_sFile530", m->pic, sizeof m->pic);
             }
         }
         meta = JsKey(b, "_aMetadata");

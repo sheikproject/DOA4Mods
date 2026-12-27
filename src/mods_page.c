@@ -544,4 +544,5 @@ static void ModsRun(DWORD job)
 #pragma optimize("s", on)
 #endif
 #include "mods_draw.c"
+#include "news.c"
 #pragma optimize("", on)

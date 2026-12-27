@@ -105,6 +105,11 @@ static UpdLine *s_smLine;            /* SM_LINES: the text of s_updLine again, i
 static volatile DWORD s_smLines;
 static volatile BOOL s_mdNet;
 static BOOL MdThread(DWORD(WINAPI *fn)(LPVOID), DWORD stack, int prio, DWORD hw);
+static volatile BOOL s_nwRun, s_nwDone;   /* news.c */
+static volatile DWORD s_nwSeen;
+static DWORD s_nwTries;
+static void NewsFetch(void);
+static void NewsService(void);
 
 /* where to cut s for the width w */
 static DWORD UpdCut(const char *s, float w, float k)
@@ -167,7 +172,7 @@ static DWORD WINAPI UpdThread(LPVOID what)
         Log("update to %s: %s", s_updVer, ok ? "installed" : s_updErr);
         __lwsync();
         s_upd = ok ? UP_DONE : s_netStop ? UP_SHOW : UP_BAD;
-    }
+    } else if (job == 3) NewsFetch();
     s_updRun = FALSE;
     return 0;
 }
@@ -176,6 +181,7 @@ static DWORD WINAPI UpdThread(LPVOID what)
 static void UpdService(void)
 {
     if (s_mdOpen && s_updRun && s_upd == UP_CHECK) s_netStop = TRUE;   /* MODS needs the connection */
+    NewsService();
     if (s_updSave) s_updSave = FALSE, UpdStateWrite();
     if (s_updWant && !s_updRun && !s_mdNet && !s_mdOpen) {
         s_updRun = TRUE;
@@ -210,6 +216,11 @@ static BOOL UpdTick(WORD pressed)
     }
     if (idle < 1000) idle++;
     if (s_upd == UP_NONE && !s_updWant && idle > 60) s_updHand = FALSE, UpdAsk(1, UP_CHECK);
+    if ((s_upd == UP_SHOW || (s_upd == UP_FAIL && !s_updOff)) && !s_updWant && !s_updRun && !s_nwDone && s_nwTries < 3 && idle > 90) {
+        s_nwSeen = GetTickCount();
+        __lwsync();
+        s_updWant = 3;
+    }
     if (!(pressed & XINPUT_GAMEPAD_Y) || s_fontFailed) return FALSE;
     if (s_upd == UP_FAIL || s_upd == UP_NONE) s_updHand = TRUE, UpdAsk(1, UP_CHECK);
     s_updTop = 0, s_updAge = 0;

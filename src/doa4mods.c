@@ -878,6 +878,7 @@ static BOOL ResolveHairItem(const Costume *c, char *item, WORD out[2])
 
 #define MAX_HAIR 16
 
+#pragma optimize("s", on)   /* small: runs once, when the game starts */
 static BOOL AddCostume(const Costume *c)
 {
     DWORD m;
@@ -1009,6 +1010,7 @@ static BOOL AddCostume(const Costume *c)
     s_costumes[id]++;
     return TRUE;
 }
+#pragma optimize("", on)
 
 /* Costumes on the disc that the select screen never offers (list entries missing from
  * the costume map; 16-byte placeholder files left out). hidden_costumes = 1 adds them
@@ -2195,6 +2197,7 @@ static DWORD PpcX(DWORD rt, DWORD ra, DWORD rb, DWORD xo) { return 31u << 26 | r
 
 /* the code for one stage's collision start into w (at = its address); words written, 0 when
  * a game address is not known on this build */
+#pragma optimize("s", on)   /* small: runs once, when the game starts */
 static DWORD BuildCollStart(DWORD at, const CollParams *c, DWORD *w)
 {
     DWORD floor_ = T(0x82E76500), flag = T(0x82E764F0), dattab = T(0x831A64E4), slot = T(0x82FCC967);
@@ -2298,6 +2301,7 @@ static DWORD BuildCollStart(DWORD at, const CollParams *c, DWORD *w)
 #undef VCALL
 #undef FARCALL
 }
+#pragma optimize("", on)
 
 #include "newstage.c"
 
@@ -2505,6 +2509,7 @@ typedef struct StageEntry {
     DWORD debris_n;
 } StageEntry;
 
+#pragma optimize("s", on)   /* small: runs once, when the game starts */
 static BOOL AddStage(const StageEntry *s)
 {
     DWORD k_;
@@ -2747,6 +2752,7 @@ static BOOL AddStage(const StageEntry *s)
     s_num_stages++;
     return TRUE;
 }
+#pragma optimize("", on)
 
 static char *s_manifest;  /* doa4lr.ini as read, any size */
 
@@ -2766,6 +2772,7 @@ static BOOL ParseBool(const char *val, BOOL *out)
 
 /* One pass over the manifest (parsed in place, so each pass gets a fresh copy). With
  * add = FALSE only [options] is read. Returns the number of costumes, -1 on any error. */
+#pragma optimize("s", on)   /* small: runs once, when the game starts */
 static long ParseManifest(char *p, BOOL add)
 {
     /* 0.57.1: static, not on the stack - with the move / fence lines Costume and StageEntry
@@ -3021,6 +3028,7 @@ static long ParseManifest(char *p, BOOL add)
     }
     return added;
 }
+#pragma optimize("", on)
 
 static void ModsCleanup(void);
 
@@ -5488,18 +5496,18 @@ static void WatchStageState(void)
 static DWORD s_cw_last[WATCH_N];
 static DWORD s_cw_flip, s_cw_flip_tick, s_cw_frames;
 static BOOL s_cw_stopped, s_cw_init;
+static DWORD s_cw_long;
 
 /* The game's main thread when its loop stands still: who called whom, from its stack (read only).
  * s_gameSp is a frame of the main render, the main loop is above it. Below it, the lowest frame whose
  * chain leads up there: where the thread is now (or, when that is higher up, where it last was). */
 static volatile DWORD s_gameSp;
-static void GameThreadTrail(void)
+#pragma optimize("s", on)
+static DWORD StackTrail(DWORD from, DWORD top, const char *who)
 {
-    static DWORD said;
-    DWORD top = s_gameSp & ~15u, p, q, n, k, at;
+    DWORD p, q, n, k, at;
     char line[200];
-    if (!top || said >= 16) return;
-    for (p = top - 0x6000; p < top; p += 16) {
+    for (p = from; p < top; p += 16) {
         if (!MmIsAddressValid((PVOID)p)) {
             p |= 0xFF0;
             continue;
@@ -5511,17 +5519,38 @@ static void GameThreadTrail(void)
             if (at < 0x80040000 || at >= 0x8C000000 || (at & 3)) break;
         }
         if (q < top || n < 2) continue;
-        said++;
         for (q = p, k = at = 0; k < 18 && k < n + 4; k++) {
             q = G32(q);
             if (!MmIsAddressValid((PVOID)q)) break;
             at += _snprintf(line + at, sizeof line - at - 1, " %08X", G32(q - 8));
         }
         line[at] = 0;
-        Log("           its thread (stack %08X):%s", p, line);
-        return;
+        Log("           %s (stack %08X):%s", who, p, line);
+        return p;
     }
+    return 0;
 }
+static void GameThreadTrail(void)
+{
+    static DWORD said;
+    DWORD top = s_gameSp & ~15u, task = G32(T(0x831011CC)), f, k, n;
+    char who[24];
+    if (!top || said >= 16) return;
+    /* 1.33: the lowest chain can be an old one that nothing has written over yet: the next ones too */
+    for (n = 0, k = top - 0x6000; n < 4 && (k = StackTrail(k, top, "its thread")) != 0; n++, k += 16) ;
+    if (n) said++;
+    /* 1.32: the game's 24 tasks run on stacks of their own (824F31E8): the one that has its turn, where it is */
+    if (task >= 24) return;
+    f = G32(T(0x83100F28) + task * 0x1C + 8);
+    if (!f || !MmIsAddressValid((PVOID)f) || !MmIsAddressValid((PVOID)(f + 0x34))) return;
+    for (top = G32(f + 0x34) & ~15u, n = 0; n < 64 && MmIsAddressValid((PVOID)top); n++, top = k) {
+        k = G32(top);
+        if (k <= top || k - top > 0x4000 || (k & 15) || !MmIsAddressValid((PVOID)k)) break;
+    }
+    _snprintf(who, sizeof who - 1, "its task %u", task), who[sizeof who - 1] = 0;
+    if (n) StackTrail(top - 0x6000, top, who);
+}
+#pragma optimize("", on)
 
 static void WatchCharState(void)
 {
@@ -5564,6 +5593,10 @@ static void WatchCharState(void)
         LogFlush();   /* (the trail reads the game's stack: the line above is safe first) */
         GameThreadTrail();
         s_cw_stopped = TRUE;
+    } else if (s_cw_stopped && now - s_cw_flip_tick > 3000 && s_cw_long != s_cw_flip_tick) {
+        s_cw_long = s_cw_flip_tick;
+        Log("%8u   still no frame after 3 s", now);
+        GameThreadTrail();
     }
     for (k = 0; k < WATCH_N; k++)
         if (v[k] != s_cw_last[k]) {

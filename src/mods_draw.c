@@ -8,7 +8,7 @@
 
 /* ---- pictures: sprites 1 - 4 and 5+ of the plugin's slot */
 #define VW_SIZE 448
-enum { SP_FONT, SP_PIC, SP_THUMB, SP_VIEW, SP_VIEW2, SP_VIEW3, SP_NIK, SP_NIK2, SP_ROOM, SP_ART };
+enum { SP_FONT, SP_PIC, SP_THUMB, SP_VIEW, SP_VIEW2, SP_VIEW3, SP_NIK, SP_NIK2, SP_ROOM, SP_NEWS, SP_ART };
 #define ROOM_PITCH 608  /* NK_RW, a multiple of 32 */
 #define PIC_THUMB (PIC_GLYPH + 1)
 #define PIC_VIEW  (PIC_THUMB + TH_N)

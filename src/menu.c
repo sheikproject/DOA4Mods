@@ -60,10 +60,12 @@ typedef DWORD (*KeystrokeFn)(DWORD user, DWORD reserved, void *keystroke);
 #define ZS_ART 9
 #define ROOM_GLYPH (ZS_GLYPH + ZS_RECTS + 2)   /* the strips of Nikki's room (NK_STRIPS) */
 #define ROOM_RECTS 71
-#define ALL_GLYPHS (ROOM_GLYPH + ROOM_RECTS)
+#define NEWS_GLYPH (ROOM_GLYPH + ROOM_RECTS)   /* the pictures of the main menu's news */
+#define NW_N 5
+#define ALL_GLYPHS (NEWS_GLYPH + NW_N)
 static SprRectEntry s_fontRects[ALL_GLYPHS];
 static DWORD s_fontTex[10];
-static DWORD s_fontHandles[(9 + ZS_ART) * 2];   /* the font's texture, the pictures' */
+static DWORD s_fontHandles[(10 + ZS_ART) * 2];   /* the font's texture, the pictures' */
 static DWORD *s_fontTexels;
 static BOOL s_fontFailed;
 static DWORD s_menuSlot;
@@ -149,6 +151,10 @@ static void UpdDraw(void);
 static void UpdInput(WORD b, WORD pressed);
 static BOOL UpdTick(WORD pressed);
 static BOOL UpdSmallOn(void);
+static BOOL UpdMenuOn(void);
+static volatile BOOL s_nwOn;           /* 1.35: the pictures of the main menu's news (news.c) are there */
+static void NewsDraw(BOOL pics);
+static BOOL NewsInput(WORD pressed);
 static void UpdSmall(void);
 static void UpdReset(void);
 static void ModsOpen(void);
@@ -223,11 +229,53 @@ static DWORD MatColors(DWORD p, DWORD part, DWORD o, DWORD m)
 /* ------------------------------------------------------------------ font --- */
 
 /* game thread, first time the editor is drawn: the texture memory belongs to the game */
+/* the fighters' pictures: a byte of 8 marks, then for each 1 a byte as it is, for each 0 two bytes: 12 bits how far
+ * back, 4 bits how many - 3 */
+static __declspec(noinline) void LifebarUnpack(BYTE *out)
+{
+    const BYTE *p = LIFEBAR_PACK;
+    DWORD n = 0, mark = 1;
+    while (n < LIFEBAR_BYTES) {
+        if (mark == 1) mark = 0x100 | *p++;
+        if (mark & 0x80) out[n++] = *p++;
+        else {
+            DWORD v = (DWORD)p[0] << 8 | p[1], back = (v >> 4) + 1, k = (v & 15) + 3;
+            p += 2;
+            while (k-- && n < LIFEBAR_BYTES) out[n] = out[n - back], n++;
+        }
+        mark = mark & 0x8000 ? 1 : mark << 1;
+    }
+}
+
+/* a live 8_8_8_8 sprite texture (a palette of an 8-bit sprite) as the template of our own ones */
+static void PicTemplate(void)
+{
+    DWORD s, k, i;
+    if (s_fontTex[7]) return;
+    for (s = 0; s < SPR_NUM_SLOTS; s++) {
+        DWORD handles = G32(G_SPR_HANDLES + s * 4), count = G16(G_SPR_SLOT_STATE + s * 8);
+        if (!G32(G_SPR_SLOT_STATE + s * 8 + 4) || !handles || !MmIsAddressValid((PVOID)handles)) continue;
+        for (k = 0; k < count && k < 64; k++) {
+            DWORD rec = G32(handles + k * 8 + 4);
+            if (!rec || !MmIsAddressValid((PVOID)rec) || (G32(rec + 20) & 0x3F) != 6) continue;
+            for (i = 0; i < 10; i++) s_fontTex[i] = G32(rec + i * 4);
+            return;
+        }
+    }
+    s_fontTex[0] = 0x00030001;    /* the words of an XPR2 palette record */
+    s_fontTex[1] = 0;
+    s_fontTex[2] = s_fontTex[3] = 0xFFFF0000;
+    s_fontTex[5] = 0x86;
+    s_fontTex[7] = 0x00000C14;
+    s_fontTex[8] = 0;
+    s_fontTex[9] = 0x00000200;
+}
+
 static BOOL MenuFontInit(void)
 {
     const BYTE *rle = MENU_FONT_RLE;
-    DWORD i, n, p = 0, s, k, phys;
-    BOOL have_template = FALSE;
+    DWORD i, n, p = 0, k, phys;
+    WORD *life;
     if (s_fontTexels) return TRUE;
     if (s_fontFailed) return FALSE;
     s_fontTexels = (DWORD *)XPhysicalAlloc(MENU_FONT_W * FONT_TEX_H * 4, MAXULONG_PTR, 4096,
@@ -251,9 +299,11 @@ static BOOL MenuFontInit(void)
         }
     while (p < MENU_FONT_W * FONT_TEX_H) s_fontTexels[p++] = 0;
     /* the lifebar pictures (ARGB4444 -> 8888), LIFEBAR_PER_ROW side by side */
-    for (k = 0; k < LIFEBAR_N; k++) {
+    life = (WORD *)MemAlloc(LIFEBAR_BYTES);
+    if (life) LifebarUnpack((BYTE *)life);
+    for (k = 0; life && k < LIFEBAR_N; k++) {
         DWORD ox = (k % LIFEBAR_PER_ROW) * LIFEBAR_W, oy = FONT_GAME_END + (k / LIFEBAR_PER_ROW) * LIFEBAR_H, x, y;
-        const WORD *src = LIFEBAR_PIX + k * LIFEBAR_W * LIFEBAR_H;
+        const WORD *src = life + k * LIFEBAR_W * LIFEBAR_H;
         for (y = 0; y < LIFEBAR_H; y++)
             for (x = 0; x < LIFEBAR_W; x++) {
                 DWORD c = src[y * LIFEBAR_W + x];
@@ -261,29 +311,10 @@ static BOOL MenuFontInit(void)
                     ((c >> 12) & 15) * 0x11000000u | ((c >> 8) & 15) * 0x110000u | ((c >> 4) & 15) * 0x1100u | (c & 15) * 0x11u;
             }
     }
+    MemFree(life);
     phys = MmGetPhysicalAddress(s_fontTexels);
 
-    /* a live 8_8_8_8 sprite texture (a palette of an 8-bit sprite) as the template */
-    for (s = 0; s < SPR_NUM_SLOTS && !have_template; s++) {
-        DWORD handles = G32(G_SPR_HANDLES + s * 4), count = G16(G_SPR_SLOT_STATE + s * 8);
-        if (!G32(G_SPR_SLOT_STATE + s * 8 + 4) || !handles || !MmIsAddressValid((PVOID)handles)) continue;
-        for (k = 0; k < count && k < 64; k++) {
-            DWORD rec = G32(handles + k * 8 + 4);
-            if (!rec || !MmIsAddressValid((PVOID)rec) || (G32(rec + 20) & 0x3F) != 6) continue;
-            for (i = 0; i < 10; i++) s_fontTex[i] = G32(rec + i * 4);
-            have_template = TRUE;
-            break;
-        }
-    }
-    if (!have_template) {  /* the words of an XPR2 palette record */
-        s_fontTex[0] = 0x00030001;
-        s_fontTex[1] = 0;
-        s_fontTex[2] = s_fontTex[3] = 0xFFFF0000;
-        s_fontTex[5] = 0x86;
-        s_fontTex[7] = 0x00000C14;
-        s_fontTex[8] = 0;
-        s_fontTex[9] = 0x00000200;
-    }
+    PicTemplate();
     s_fontTex[4] = (MENU_FONT_W / 32) << 22 | 2;                       /* linear, pitch */
     s_fontTex[5] = (phys & 0xFFFFF000) | (s_fontTex[5] & 0xFFF);        /* address */
     s_fontTex[6] = (MENU_FONT_W - 1) | (FONT_TEX_H - 1) << 13;         /* size */
@@ -1983,8 +2014,9 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
             s_menuBlock[user] = TRUE;
             return TRUE;
         }
-        if ((pressed & XINPUT_GAMEPAD_A) && !s_menuOpen && !s_viewOpen && !s_fontFailed && !s_kbState &&
-            (MainMenuOn(MM_ID) || (mods = MainMenuOn(MM_ID_MODS)))) {
+        if (UpdMenuOn() && NewsInput(pressed) && !s_fontFailed) mods = TRUE;
+        if ((mods || (pressed & XINPUT_GAMEPAD_A)) && !s_menuOpen && !s_viewOpen && !s_fontFailed && !s_kbState &&
+            (mods || MainMenuOn(MM_ID) || (mods = MainMenuOn(MM_ID_MODS)))) {
             s_optOpen = TRUE;
             s_optOwner = user;
             s_optRow = 0;
@@ -2272,7 +2304,9 @@ static void Hook_FlushQueue(void)
 {
     DWORD slot = 0, saved_handles = 0, saved_rects = 0, i;
     DWORD pale = NsPale();
-    if ((s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale) && MenuFontInit() && (slot = MenuFreeSlot()) != 0) {
+    BOOL news;
+    news = s_nwOn && UpdSmallOn();
+    if ((((s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale) && MenuFontInit()) || news) && (slot = MenuFreeSlot()) != 0) {
         BYTE clip = G8(G_SPR_CLIP);
         s_menuSlot = slot;
         s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
@@ -2297,6 +2331,9 @@ static void Hook_FlushQueue(void)
             MenuHideGameSprites();
             EditorDraw();
             s_menuUndrawn = 0;
+        } else if (news) {
+            UpdSmall();
+            NewsDraw(TRUE);
         }
         G8(G_SPR_CLIP) = clip;
     } else if (UpdSmallOn()) {  /* 1.9: the small window of the main menu, only pictures of spBase */
@@ -2304,6 +2341,7 @@ static void Hook_FlushQueue(void)
         s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
         G8(G_SPR_CLIP) = 0;
         UpdSmall();
+        NewsDraw(FALSE);
         G8(G_SPR_CLIP) = clip;
     } else if (TabsOn()) {  /* 1.19: the names of the costume lists on character select; only pictures of spBase */
         BYTE clip = G8(G_SPR_CLIP);
@@ -2351,6 +2389,7 @@ static BOOL WriteWhole(const char *name, const void *data, DWORD size)
 #endif
 #include "ini_edit.h"
 #include "mods_page.c"
+#pragma optimize("s", on)   /* small: a menu, and writing the settings */
 #include "tabs.c"
 static BOOL WriteNewIni(void) { return WriteWhole(g_ini, INI_NEW, sizeof INI_NEW - 1); }
 
@@ -2435,6 +2474,7 @@ static void SaveIni(DWORD what)
     }
     s_saveShown = 0;
 }
+#pragma optimize("", on)
 
 /* plugin thread: the system keyboard for a new costume's name */
 static void KeyboardService(void)

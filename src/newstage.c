@@ -51,7 +51,7 @@ static BOOL s_nsOn, s_nsBad;
 static const char *s_nsKey[16];      /* the entry being read: values in the manifest's copy */
 static const char *const NS_KEYS[16] = {"fog", "light", "lamp", "wind", "below", "fall", "break", "pieces", "snow", "steps", "ice", "card", "select", "name", "image", "ground"};
 enum { NK_FOG, NK_LIGHT, NK_LAMP, NK_WIND, NK_BELOW, NK_FALL, NK_BREAK, NK_PIECES, NK_SNOW, NK_STEPS, NK_ICE, NK_CARD, NK_SELECT, NK_NAME, NK_IMAGE, NK_GROUND };
-static NsPuff s_puff[NS_PUFFS];
+static NsPuff *s_puff;             /* [NS_PUFFS], behind s_ns: the plugin's image must stay small */
 static DWORD s_puffMax;
 static float s_stepAt[NS_STEPS][3], s_gust[4][3];
 static long s_stepCool[NS_STEPS], s_gustT[4], s_gustN[4], s_wispT;
@@ -60,9 +60,10 @@ static DWORD s_nsRnd = 0x1234567, s_nsLive;
 static NsCard s_nsCard[NS_CARDS];
 static DWORD s_nsCardN;
 static short s_nsRects[(NS_RECTS + 2 * NS_CARDS) * 6];
-static DWORD s_nsHandles[(NS_SPRITES + 2 * NS_CARDS) * 2], s_nsRecs[3 * NS_CARDS][10];
+static DWORD s_nsHandles[(NS_SPRITES + 2 * NS_CARDS) * 2], (*s_nsRecs)[10];   /* heap, 3 a picture */
 static BOOL s_nsCardsOn, s_nsCardsUp;
 
+#pragma optimize("s", on)   /* small: set-up, and questions that seldom come up */
 static BOOL NsIsKey(const char *key, const char *val)
 {
     DWORD k;
@@ -100,7 +101,8 @@ static NsStage *NsAdd(const char *name, const char *tpr, const char *dat, const 
     NsStage *n;
     float v[4 + NS_PIECES * 3];
     DWORD k, c;
-    if (!s_ns && (s_ns = (NsStage *)MemAlloc(NS_MAX * sizeof *s_ns)) == NULL) return Log("[%s] no memory", name), NULL;
+    if (!s_ns && (s_ns = (NsStage *)MemAlloc(NS_MAX * sizeof *s_ns + NS_PUFFS * sizeof *s_puff)) == NULL) return Log("[%s] no memory", name), NULL;
+    s_puff = (NsPuff *)(s_ns + NS_MAX);
     if (s_nsN >= NS_MAX) return Log("[%s] more than %d new stages", name, NS_MAX), NULL;
     if (!tpr[0] || !dat[0]) return Log("[%s] a new stage needs tpr = and dat =", name), NULL;
     n = &s_ns[s_nsN];
@@ -156,8 +158,8 @@ static NsStage *NsAdd(const char *name, const char *tpr, const char *dat, const 
         n->snow0 = (DWORD)v[0], n->copies = (DWORD)v[1];
     }
     n->steps = s_nsKey[NK_STEPS] ? strtoul(s_nsKey[NK_STEPS], NULL, 0) & 15 : 0;
-    if (s_nsKey[NK_ICE]) {              /* 1.20: the numbers of the ice's objects; a lone 1 (older exports) = there is ice */
-        c = NsFloats(s_nsKey[NK_ICE], v, 4);
+    if (s_nsKey[NK_ICE]) {              /* what is see-through, in its order (1.32: up to 40, the ice falls too); a lone 1 (older exports) = there is ice */
+        c = NsFloats(s_nsKey[NK_ICE], v, 40);
         n->ice = c > 0 && v[0] > 0.0f;
         if (c > 1 || v[0] != 1.0f)
             for (k = 0; k < c; k++)
@@ -301,7 +303,7 @@ static DWORD NsStepSound(DWORD self) { NsStage *n = NsOf(G32(self + 0x20)); retu
  * Market, Waterfall Valley, the balustrades of DOATEC Great Hall) goes OVER A RAILING: the body is put on the floor and lifted 0.7 m
  * to get across. 3 (Ninja Hideout, 1.16 - 1.25) goes through a window. 4 is the plain free fall (moves 43F9..): the body keeps the
  * height and the speed the hit gave it, the game's gravity takes it down past the edge. Kind 16, the river bank of Kyoto, only stops
- * the fighters. +0xBC = it can be gone over, +0xC0 = 0 is no wall for who is knocked at it. The file has kind 26 with number 0;
+ * the fighters. +0xBC = it can be gone over. The file has kind 26 with number 0;
  * older exports have kind 23 with the numbers 0, 2, 2B or 2D: all the same edge */
 static DWORD NsFalls(DWORD self) { NsStage *n = NsOf(G32(self + 0x20)); return n && n->below[0]; }
 static DWORD NsDrop(DWORD self, DWORD edge)
@@ -317,10 +319,12 @@ static DWORD NsEdgeKind(DWORD self, DWORD edge)
     return a == 0x22 || a == 0x26 || a == 0x27 || b == 0x22 || b == 0x26 || b == 0x27 ? 8 : 0;
 }
 static DWORD NsEdgeOver(DWORD self, DWORD edge) { return NsEdgeKind(self, edge) != 0; }
-static DWORD NsEdgeWall(DWORD self, DWORD edge)                 /* +C0; without a stage below: the answer of the class we start from */
+/* +C0: "is it met only by crossing its line outwards?". 1.32: the answers of Kyoto in Bloom, yes for its drop, no for walls. With no
+ * (the other stages, 1.16 - 1.31) whoever is already past the edge is still found inside it, as behind a wall */
+static DWORD NsEdgeWall(DWORD self, DWORD edge)                 /* without a stage below: the answer of the class we start from */
 {
     typedef DWORD (*AskFn)(DWORD self, DWORD edge);
-    return NsFalls(self) ? !NsDrop(self, edge) : ((AskFn)T(0x8257FD78))(self, edge);
+    return NsFalls(self) ? NsDrop(self, edge) : ((AskFn)T(0x8257FD78))(self, edge);
 }
 /* the answers of the game's own drops into another stage (+C4 .. +FC) */
 static DWORD NsAskC4(DWORD self, DWORD k) { return !k && NsFalls(self); }
@@ -394,6 +398,136 @@ static void Hook_EdgeTouch(const DWORD *edges)
         if (!hit) G8(f + 0x66) = 2;
     }
     ((void (*)(const DWORD *))Tramp_EdgeTouch)(edges);
+}
+/* 1.29: a throw or hit that has a version against a wall (825033B0, list 8310152C: fighter, move, wall version, reach, 0 = wall / 1, 2 =
+ * railing). When the edge behind the other fighter is near enough the game carries both to it and takes that version. Behind an edge
+ * of ours is nothing to throw anybody against: the answer is the one for "no wall near" (its own end at 82503920), the usual throw
+ * goes on, and who comes to the edge falls (Hook_EdgeTouch) */
+__declspec(naked) static void Tramp_ThrowWall(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 142  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+static DWORD Hook_ThrowWall(DWORD p, float reach)
+{
+    DWORD w = T(0x83101918) + ((p & 1) ^ 1) * 0x250, id = G8(T(0x82FCC967)), stage = id < 2 ? G8(T(0x83035CC4) + id) : 0xFF;
+    DWORD self = s_nsOn && NsOf(stage) ? G32(T(0x82C2B3A0)) : 0, edge = G32(w + 0xC0);
+    if (self && G8(w + 0x95) == 1 && (long)G32(w + 0xBC) < 0 && edge && MmIsAddressValid((void *)edge) && NsDrop(self, edge)) {
+        G8(w + 0x8F) = G8(w + 0x95) = 0;
+        return 0;
+    }
+    return ((DWORD (*)(DWORD, float))Tramp_ThrowWall)(p, reach);
+}
+/* 1.32: Sparring's reset (8272FC68) down in the lower stage. The game changes the stage back in the middle of its tasks: everything
+ * after it in that frame works with the fighters of the lower stage and the floor of the upper one (1.31 stopped there on the
+ * console). A fall changes the stage in the main loop, before the stage is started again (82566430): so does the reset now. The
+ * lower stage is reset like a stage without a second level, the change follows right before the game's own new start */
+static DWORD s_nsBack;                /* 1 + the slot to go back to */
+__declspec(naked) static void Tramp_Reset(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 143  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+__declspec(naked) static void Tramp_StageTurn(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 144  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+#pragma optimize("s", on)
+static void Hook_Reset(void)
+{
+    DWORD id = G8(T(0x82FCC967)), stage = id < 2 ? G8(T(0x83035CC4) + id) : 0xFF, row = T(0x82C59D9C) + stage;
+    BOOL back = s_nsOn && NsOf(stage) && G8(row) == 0xFE && G8(T(0x830ADCDF) + 12 * (id ^ 1)) != 0xFF;
+    if (back) G8(row) = 0xFF;
+    ((void (*)(void))Tramp_Reset)();
+    if (back) G8(row) = 0xFE, s_nsBack = 1 + (id ^ 1);
+}
+static void Hook_StageTurn(void)
+{
+    if (s_nsBack) {
+        G8(T(0x82FCC967)) = (BYTE)(s_nsBack - 1), s_nsBack = 0;
+        ((void (*)(void))T(0x82550B80))();       /* the upper stage's floor and walls */
+        ((void (*)(void))T(0x823E1B30))();       /* its start places, on its own floor */
+    }
+    ((void (*)(void))Tramp_StageTurn)();
 }
 static float NsRand(void) { s_nsRnd = s_nsRnd * 1103515245u + 12345u; return ((s_nsRnd >> 16) & 0x7FFF) / 32768.0f; }
 static float NsGround(float x, float z)
@@ -726,6 +860,7 @@ static void NsLight(DWORD rec, const float *v)     /* v NULL: even white, the li
     }
 }
 
+#pragma optimize("s", on)   /* small: runs once, when the game starts */
 static void NsInstall(void)
 {
     DWORD vt = T(0x8229EF50), start, base, k, i, w = 0, tab = T(0x82C2A6F8), row, rows = T(0x82C3A638);
@@ -802,6 +937,13 @@ static void NsInstall(void)
     }
     if (falls && CodeIs(0x824F9CE0, 0x7D8802A6) && CodeIs(0x824F9CE8, 0xDBE1FF60) && CodeIs(0x824F9CEC, 0x9421FEE0) && CodeIs(0x824FA808, 0x7D8802A6))
         InstallHook(T(0x824F9CE0), (DWORD)Hook_EdgeTouch, (DWORD)Tramp_EdgeTouch);
+    if (falls && CodeIs(0x825033B0, 0x7D8802A6) && CodeIs(0x825033B8, 0x3981FF88) && CodeIs(0x825033C0, 0x9421FEA0) && CodeIs(0x82503928, 0x7EFD51AE))
+        InstallHook(T(0x825033B0), (DWORD)Hook_ThrowWall, (DWORD)Tramp_ThrowWall);
+    if (falls && CodeIs(0x8272FC68, 0x7D8802A6) && CodeIs(0x8272FC70, 0x9421FF70) && CodeIs(0x82566430, 0x7D8802A6) && CodeIs(0x82566438, 0x9421FF60) &&
+        CodeIs(0x823E1B30, 0x3D60830B)) {
+        InstallHook(T(0x8272FC68), (DWORD)Hook_Reset, (DWORD)Tramp_Reset);
+        InstallHook(T(0x82566430), (DWORD)Hook_StageTurn, (DWORD)Tramp_StageTurn);
+    }
     if (falls) {
         DWORD a = (DWORD)s_nsFall, ha = (a + 0x8000) >> 16;
         s_nsFall[w] = 0xFF000000;
@@ -821,6 +963,7 @@ static void NsCardRects(void)        /* at start-up: longer tables, RANDOM's pic
     const short *r = (const short *)G32(NS_SLOT_RECTS);
     DWORD h = G32(NS_SLOT_HANDLES), k;
     if (!MmIsAddressValid((void *)r) || !MmIsAddressValid((void *)h) || G16(T(0x82C791B8) + 8 * 8) != NS_SPRITES || r[24 * 6 + 2] != 160 || r[25 * 6 + 2] != 393) return;
+    if (!s_nsRecs && (s_nsRecs = (DWORD (*)[10])MemAlloc(3 * NS_CARDS * sizeof *s_nsRecs)) == NULL) return;
     memcpy(s_nsRects, r, NS_RECTS * 12);
     memcpy(s_nsHandles, (void *)h, NS_SPRITES * 8);
     for (k = 0; k < NS_CARDS; k++) {
@@ -874,3 +1017,4 @@ static void NsReady(void)
     if (s_nsN) NsInstall();
     if (s_nsCardN) NsCards();
 }
+#pragma optimize("", on)

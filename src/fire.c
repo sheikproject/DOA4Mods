@@ -43,6 +43,114 @@ static void FireKeepOut(float *pos, const float *c, const FireMtx *m)
     FireTurn(p, m, pos, TRUE);
 }
 
+/* Is this side's fighter in a taunt? Lists 26 and 27 of the fighter's moves are the taunt commands. A command is read backwards:
+ * its number, then what belongs to it; 34 comes last and holds the move. */
+static BOOL Taunting(DWORD side)
+{
+    static const BYTE ARGS[48] = {1, 1, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1, 1, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 2, 0,
+                                  1, 0, 2, 0, 0, 0, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0};                             /* bytes after each */
+    DWORD s = T(0x83033B40) + side * 0x9C, lists = G32(T(0x830AD874) + G8(s + 0x98) * 0x84), move = G16(s + 0x32), l, i, k;
+    if (!move || !lists || !MmIsAddressValid((void *)lists)) return FALSE;
+    for (l = 26; l < 28; l++) {
+        const DWORD *q = (const DWORD *)G32(lists + l * 4);
+        if (!q || !MmIsAddressValid((void *)q)) return FALSE;
+        for (i = 0; i < 32 && q[i] && MmIsAddressValid((void *)q[i]); i++) {
+            const BYTE *c = (const BYTE *)q[i];
+            for (k = 0; k < 32 && *c != 34 && *c < 48; k++) c -= 1 + ARGS[*c];
+            if (*c == 34 && (DWORD)(c[-1] << 8 | c[-2]) == move) return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The state of the taunt effects: 0 off, 1 on, 3 on with the second picture. For Zack it is the game's own, untouched. The game has
+ * none for the others, so theirs follows his: each taunt turns it on or off, a little after it began as in his scripts, and when a
+ * fight is decided the loser's goes out (8240B3B0). A hit turns it off, by the game's own test for the Spartan's camouflage (8240BA6C).
+ * Kept in the last of the 12 bytes the game has for a fighter, which it does not use and clears for a new start: 1 on, 2 this taunt
+ * is done. */
+static DWORD FireState(const FireNote *n)
+{
+    DWORD slot = (n->player - T(0x8321FB80)) / 0x38760, side, s, k, hits, m;
+    BYTE *keep;
+    BOOL early;
+    if (slot >= 4) return 0;
+    if (G8(T(0x8302BB36) + slot * 8) == 0) return *(const BYTE *)(n->player + 0x38748);
+    keep = (BYTE *)(T(0x8302F040) + slot * 12 + 11);
+    for (side = 0; side < 2; side++) {
+        s = T(0x83033B40) + side * 0x9C;
+        if (G8(s + 0x21) != slot) continue;
+        k = G8(s + 0x37), hits = T(0x83101918) + side * 0x250, m = G8(T(0x82FCC952));
+        early = (short)G16(T(0x830BB1C4) + side * 2) < 10;              /* the frame of the move */
+        if (early || !Taunting(side)) *keep &= 1;
+        else if (!(*keep & 2)) *keep ^= 3;
+        if ((k == 8 || k == 9) && G8(hits + 0x61) || (k == 10 || k == 11) && G8(hits + 0x62) ||
+            early && (m == 3 || m == 5) && side != G8(T(0x830366A5)))
+            *keep &= 2;
+        break;
+    }
+    return *keep & 1;
+}
+
+/* The light on the antenna of Zack's alien costume, at any joint (1.34): how = 3 in the record. The game's own (82342668, type 9)
+ * only shines at the tenth link of the first chain. The same here: a bright ball whose size flickers, behind it the last 32 places at
+ * half of it, smaller and paler every frame, and one more between each two of them, so that it looks like a beam. */
+typedef struct { float pos[3], alpha, size; DWORD piece; } Glow;
+typedef struct { const BYTE *rec; DWORD at; Glow g[32]; } Beam;
+static Beam *s_beam;                    /* 4 fighters, 5 records each */
+
+static void BeamDraw(const FireNote *n, const FireMtx *view, const Glow *a, const Glow *b)
+{
+    FireMtx at = *view;
+    float *q = &at.m[0][0], s = (a->size + b->size) * *(const float *)(n->rec + 0x10), al = (a->alpha + b->alpha) * 0.5f;
+    DWORD k;
+    for (k = 0; k < 12; k++) q[k] *= s;
+    for (k = 0; k < 3; k++) at.m[k][3] = 0, at.m[3][k] = (a->pos[k] + b->pos[k]) * 0.5f;
+    at.m[3][3] = 1.0f;
+    ((DrawPieceFn)T(0x82335418))(G32(n->player + 0x38708 + n->side * 4), a->piece, at, al, G32(n->player + 0x3872C),
+                                 *(const BYTE *)(n->player + 0x38740));
+}
+
+static void BeamFrame(FireNote *n, DWORD flags, DWORD state, const FireMtx *bone, const FireMtx *view)
+{
+    static const float GROW[11] = {1.0f, 2.0f, 3.0f, 2.3f, 2.0f, 1.8f, 1.7f, 1.65f, 1.61f, 1.58f, 1.55f};       /* 82F69E10 */
+    DWORD i, who = (n->player - T(0x8321FB80)) / 0x38760 * 5 + ((DWORD)n - 4 - n->player - 0x3FB0) / 0x50;
+    BOOL on = state == 1 || state == 3;
+    float al, size;
+    Beam *m;
+    Glow *g;
+    if (who >= 20) return;
+    if (!s_beam) {
+        if ((s_beam = (Beam *)MemAlloc(20 * sizeof(Beam))) == NULL) return;
+        memset(s_beam, 0, 20 * sizeof(Beam));
+    }
+    m = &s_beam[who];
+    if ((flags & 8) || m->rec != n->rec) memset(m, 0, sizeof *m), m->rec = n->rec, n->on = 0;
+    if (!G32(n->player + 0x38738)) {                    /* the fight is not paused */
+        float step = (float)(short)G16(T(0x83029060) + *(const BYTE *)(n->player + 0x3873E) * 2) * (32.0f / 120.0f);
+        step = 0.5f / (step < 1.0f ? 1.0f : step > 32.0f ? 32.0f : step);
+        if (!on) n->on = 0;
+        else if (n->on < 12) n->on++;
+        g = &m->g[m->at];
+        al = g->alpha * 0.8f, size = g->size * 0.8f;          /* the taunt is over: the ball goes out */
+        g->alpha *= 0.5f, g->size *= 0.5f;
+        for (i = 0; i < 32; i++) {
+            if ((m->g[i].alpha -= step) < 0) m->g[i].alpha = 0;
+            if ((m->g[i].size -= step) < 0) m->g[i].size = 0;
+        }
+        m->at = (m->at + 1) & 31, g = &m->g[m->at];
+        FireTurn((const float *)(n->rec + 0x30), bone, g->pos, TRUE);
+        g->alpha = on ? 0.999f : al < 0.001f ? 0 : al;
+        g->size = !on ? size < 0.001f ? 0 : size : n->on < 12 ? GROW[n->on - 1] : 1.0f + Rand01() * 0.5f;
+        if (on) g->piece = n->frames[state == 3 && n->rec[2] > 1 ? 1 : 0];
+    }
+    for (i = 0; i < 32; i++) {
+        const Glow *a = &m->g[m->at - i & 31], *b = &m->g[m->at - i - 1 & 31];
+        if (a->alpha <= 0 || a->size <= 0) continue;
+        BeamDraw(n, view, a, a);
+        if (i < 31) BeamDraw(n, view, a, b);
+    }
+}
+
 static void FireFrame(FireNote *n, DWORD flags)
 {
     const BYTE *r = n->rec;
@@ -52,9 +160,22 @@ static void FireFrame(FireNote *n, DWORD flags)
     float now[3], v[3], a, b, s, *q;
     BOOL first = FALSE;
 
-    state = *(const BYTE *)(n->player + 0x38748);
+    state = FireState(n);
     bone = r[0] < 0x80 ? *(const FireMtx *)(G32(n->player + 0x371B0 + 0x1550) + r[0] * 64)
                        : *(const FireMtx *)(n->player + 0x371B0 + (r[0] - 0x40) * 64);
+    /* turned to the camera, or with the body */
+    memset(&view, 0, sizeof view);
+    if (r[1] == 2) view = bone;
+    else {
+        a = (float)(long)G32(T(0x83031414)) * 9.58738e-5f, b = -(float)(long)G32(T(0x83035CCC)) * 9.58738e-5f;
+        view.m[0][0] = cosf(a), view.m[0][2] = -sinf(a);
+        view.m[1][0] = sinf(b) * sinf(a), view.m[1][1] = cosf(b), view.m[1][2] = sinf(b) * cosf(a);
+        view.m[2][0] = cosf(b) * sinf(a), view.m[2][1] = -sinf(b), view.m[2][2] = cosf(b) * cosf(a);
+    }
+    if (r[1] == 3) {
+        BeamFrame(n, flags, state, &bone, &view);
+        return;
+    }
     if (flags & 8) {                                    /* the scene starts again */
         for (i = 0; i < 16; i++) n->flames[i].on = 0;
         n->on = 0;
@@ -112,15 +233,6 @@ static void FireFrame(FireNote *n, DWORD flags)
         n->last[0] = now[0], n->last[1] = now[1], n->last[2] = now[2];
     }
 
-    /* turned to the camera, or with the body */
-    memset(&view, 0, sizeof view);
-    if (r[1] == 2) view = bone;
-    else {
-        a = (float)(long)G32(T(0x83031414)) * 9.58738e-5f, b = -(float)(long)G32(T(0x83035CCC)) * 9.58738e-5f;
-        view.m[0][0] = cosf(a), view.m[0][2] = -sinf(a);
-        view.m[1][0] = sinf(b) * sinf(a), view.m[1][1] = cosf(b), view.m[1][2] = sinf(b) * cosf(a);
-        view.m[2][0] = cosf(b) * sinf(a), view.m[2][1] = -sinf(b), view.m[2][2] = cosf(b) * cosf(a);
-    }
     model = G32(n->player + 0x38708 + n->side * 4);
     for (i = 0; i < 16; i++) {
         const Flame *p = &n->flames[i];
