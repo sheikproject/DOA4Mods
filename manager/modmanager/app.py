@@ -197,6 +197,7 @@ class App(TexTab, MusicTab, OldGames):
         if n and not messagebox.askokcancel('DOA4 Mod Manager', 'You changed %d costume(s) and did not save. Close anyway and lose the changes?' % n):
             return
         self.closed = True
+        self.old_end()
         self.save_conf()
         self.preview.stop()
         self.root.destroy()
@@ -235,6 +236,8 @@ class App(TexTab, MusicTab, OldGames):
             elif self.field_dirty:
                 self.field_dirty = False
                 self.redraw_field()
+            if self.old and not self.modal:
+                self.old_end()
             self.show_view()
             self.tx_tick()
         except Exception:
@@ -844,8 +847,8 @@ class App(TexTab, MusicTab, OldGames):
         if not c:
             return []
         n = len(self.lib.hair_items(c))
-        same = [x.name for x in self.lib.costumes() if x.get('char') == c.get('char')]
-        i = same.index(c.name) if real and c.name in same else -1
+        same = self.beside(c) if real else []
+        i = same.index(c.name) if real else -1
         return [('Turn on' if c.off else 'Turn off', self.toggle, 'Hide this costume in the game, or show it again. Nothing is deleted', real),
                 ('Rename', self.rename, 'Change the name used in your mod list. The game does not show this name', real),
                 ('Heads', self.choose_heads, 'Choose which heads and hairstyles this costume can use, or add your own', real and int(c.get('char', -1)) in G.HAIR),
@@ -1089,12 +1092,20 @@ class App(TexTab, MusicTab, OldGames):
             self.hair_i = (self.hair_i + 1) % n
             self.dirty = True
 
+    def beside(self, c):
+        """the costumes of the same fighter in the same part of the list, in their order"""
+        def part(s):
+            g = self.lib.game_of(s)
+            return g, g == '' and self.lib.is_new(s)
+        mine = part(c)
+        return [x.name for x in self.lib.costumes() if x.get('char') == c.get('char') and part(x) == mine]
+
     def move(self, d):
         if self.tab == STAGES:
             names, name = [x.name for x in self.lib.stages()], self.stage_sel
         else:
             c = self.section()
-            names, name = [x.name for x in self.lib.costumes() if x.get('char') == c.get('char')], c.name
+            names, name = self.beside(c), c.name
         i = names.index(name) if name in names else -1
         if i >= 0 and 0 <= i + d < len(names):
             self.do(lambda: self.lib.edit(lambda ini: ini.swap(name, names[i + d])), 'Moved')
