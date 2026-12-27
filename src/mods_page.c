@@ -307,6 +307,89 @@ static void NetClose(void)
     s_sock = INVALID_SOCKET;
 }
 
+#ifdef DOA4_XENIA
+/* 1.29: Xenia Edge keeps a game's sockets on its own Xbox Live network, they never reach a web server. Its XHttp
+ * asks for pages through Windows. Everything is asked for and then waited for: XHttpDoWork calls WebCall on this
+ * thread. Xenia Canary has no XHttp (its XHttpOpen gives 0), but its sockets are real ones: -1, the usual way */
+#define NET_WEB
+#define WEB_OPENED 0x00400000    /* sent */
+#define WEB_HEAD   0x00020000    /* the answer's head is there */
+#define WEB_DATA   0x00080000    /* some of the page */
+#define WEB_ERROR  0x00200000
+static struct { DWORD ses, con, req; } s_web;
+static volatile DWORD s_webGot, s_webN, s_webErr;
+static NetFn xWebStart, xWebOpen, xWebClose, xWebConnect, xWebCall, xWebAsk, xWebSend, xWebAnswer, xWebHead, xWebRead, xWebWork;
+
+static void WebCall(DWORD handle, DWORD context, DWORD status, const DWORD *info, DWORD n)
+{
+    (void)handle, (void)context;
+    if (status == WEB_DATA) s_webN = n;
+    if (status == WEB_ERROR) s_webErr = info[1];
+    s_webGot |= status;
+}
+
+static BOOL WebWait(DWORD what)
+{
+    DWORD t0 = GetTickCount();
+    while (!(s_webGot & (what | WEB_ERROR)) && !s_netStop && GetTickCount() - t0 < 30000)
+        if (!xWebWork(1, s_web.ses, 2)) break;
+    return (s_webGot & (what | WEB_ERROR)) == what;
+}
+
+static void WebClose(void)
+{
+    if (s_web.req) xWebClose(1, s_web.req);
+    if (s_web.con) xWebClose(1, s_web.con);
+    if (s_web.ses) xWebClose(1, s_web.ses);
+    memset(&s_web, 0, sizeof s_web);
+}
+
+static int WebOpen(const char *host, const char *path, char *head, DWORD size)
+{
+    static const struct { DWORD ord; NetFn *fn; } imp[] = {
+        {201, &xWebStart}, {203, &xWebOpen}, {204, &xWebClose}, {205, &xWebConnect}, {206, &xWebCall}, {207, &xWebAsk},
+        {209, &xWebSend}, {210, &xWebAnswer}, {211, &xWebHead}, {212, &xWebRead}, {216, &xWebWork}};
+    static int have;             /* 1 all of them are there, -1 not */
+    static const char ask[] = "Accept: */*\r\nAccept-Encoding: identity\r\n";
+    HANDLE xam;
+    DWORD i, n = size;
+    BOOL ok = FALSE;
+    if (!have) {
+        have = XexGetModuleHandle("xam.xex", &xam) ? -1 : 1;
+        for (i = 0; have > 0 && i < sizeof imp / sizeof imp[0]; i++)
+            if (XexGetProcedureAddress(xam, imp[i].ord, (PVOID *)imp[i].fn) != 0) have = -1;
+    }
+    if (have < 0) return -1;
+    s_webGot = s_webErr = 0;
+    xWebStart(1, 0, 0);
+    if ((s_web.ses = xWebOpen(1, "Mozilla/5.0", 0, NULL, NULL, 0x10000000)) == 0) return -1;
+    xWebCall(1, s_web.ses, WebCall, 0xFFFFFFFF, 0);              /* (the two below take it over) */
+    if ((s_web.con = xWebConnect(1, s_web.ses, host, 443, 0x00800000)) != 0 &&
+        (s_web.req = xWebAsk(1, s_web.con, "GET", path, NULL, NULL, NULL, 0)) != 0 &&
+        xWebSend(1, s_web.req, ask, sizeof ask - 1, NULL, 0, 0, 0) && WebWait(WEB_OPENED) &&
+        xWebAnswer(1, s_web.req, NULL) && WebWait(WEB_HEAD)) {
+        ok = xWebHead(1, s_web.req, 22, NULL, head, &n, NULL);   /* all lines */
+        if (!ok) s_webErr = GetLastError();
+    }
+    Log("network: %s through Xenia: %s (error %u)", host, ok ? "answered" : "failed", s_webErr);
+    if (ok) {
+        s_netErr = "";
+        return 1;
+    }
+    WebClose();
+    s_netErr = s_netHub ? "cannot connect to GitHub" : "cannot connect to GameBanana";
+    return 0;
+}
+
+static DWORD WebRead(BYTE *p, DWORD n)
+{
+    s_webGot = s_webN = 0;
+    if (xWebRead(1, s_web.req, p, n, NULL) && WebWait(WEB_DATA)) return s_webN;
+    s_netErr = "the connection was lost";
+    return 0;
+}
+#endif
+
 /* a file of the game's folder (its .afs archives, for view_core.h and art_core.h) */
 static BOOL OsOpenGame(const char *name, OsFile *f)
 {

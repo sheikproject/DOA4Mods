@@ -586,21 +586,53 @@ static BOOL TlsLine(Tls *t, char *line, DWORD size)
     return TRUE;
 }
 
+/* asks for path and reads the answer's head (up to 4095 bytes, with a 0) */
+static BOOL TlsAsk(Tls *t, BYTE *buf, char *head, const char *host, const char *path)
+{
+    DWORD n = _snprintf((char *)buf, 1400, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n"
+                        "Accept-Encoding: identity\r\nConnection: close\r\n\r\n", path, host);
+    if (n >= 1400 || !TlsSend(t, 23, buf, n)) return FALSE;
+    for (n = 0; n < 4095; n++) {
+        if (!TlsRead(t, (BYTE *)head + n, 1)) break;
+        if (head[n] == '\n' && n >= 3 && head[n - 2] == '\n') break;
+    }
+    if (n < 4095 && head[n] == '\n' && n >= 3) {
+        head[n + 1] = 0;
+        return TRUE;
+    }
+    if (!s_netErr[0]) s_netErr = "the connection was lost";
+    return FALSE;
+}
+
+/* NET_WEB: the includer has a way of its own to ask for an https page (Xenia Edge):
+ *   int WebOpen(const char *host, const char *path, char *head, DWORD size);  1 answered, 0 failed, -1 there is none
+ *   DWORD WebRead(BYTE *p, DWORD n);   0 at the end (s_netErr when it broke), never chunked
+ *   void WebClose(void); */
+#ifdef NET_WEB
+#define NET_PART 0x10000     /* each read waits a little */
+#else
+#define NET_PART 4096
+#define WebOpen(host, path, head, size) (-1)
+#define WebRead(p, n) 0
+#define WebClose() ((void)0)
+#endif
+
 static BOOL HttpGet(const char *url0, HttpSink sink, void *ctx)
 {
     char *url, host[64], *head, *v;
     const char *path;
     Tls *t = (Tls *)CoreAlloc(sizeof(Tls));
-    BYTE *buf = (BYTE *)CoreAlloc(4096 + 4096 + 1024);
+    BYTE *buf = (BYTE *)CoreAlloc(NET_PART + 4096 + 1024);
     DWORD hop, n, code, left, total;
     BOOL ok = FALSE, chunked, again;
+    int web;
     s_netErr = "";
     if (!t || !buf) {
         s_netErr = "the console is out of memory";
         CoreFree(t), CoreFree(buf);
         return FALSE;
     }
-    head = (char *)buf + 4096, url = head + 4096;
+    head = (char *)buf + NET_PART, url = head + 4096;
     _snprintf(url, 1023, "%s", url0);
     url[1023] = 0;
     s_netHub = !strncmp(url, "https://" NET_HUB "/", sizeof "https://" NET_HUB);
@@ -610,64 +642,56 @@ static BOOL HttpGet(const char *url0, HttpSink sink, void *ctx)
             s_netErr = s_netHub ? "the link does not go to GitHub" : "the link does not go to GameBanana";
             break;
         }
-        if (!NetConnect(host)) break;
-        if (TlsOpen(t, host)) {
-            n = _snprintf((char *)buf, 1400, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n"
-                          "Accept-Encoding: identity\r\nConnection: close\r\n\r\n", path, host);
-            if (n < 1400 && TlsSend(t, 23, buf, n)) {
-                for (n = 0; n < 4095; n++) {  /* the answer's head */
-                    if (!TlsRead(t, (BYTE *)head + n, 1)) break;
-                    if (head[n] == '\n' && n >= 3 && head[n - 2] == '\n') break;
-                }
-                if (n < 4095 && head[n] == '\n' && n >= 3) {
-                    head[n + 1] = 0;
-                    code = !_strnicmp(head, "HTTP/1.", 7) ? (DWORD)atoi(head + 9) : 0;
-                    v = HttpHeader(head, "Location");
-                    if (code >= 301 && code <= 308 && v) {
-                        v[strcspn(v, "\r\n")] = 0;
-                        if (v[0] == '/') _snprintf(url, 1023, "https://%s%s", host, v);
-                        else _snprintf(url, 1023, "%s", v);
-                        again = TRUE;
-                    } else if (code != 200) {
-                        s_netErr = code == 403 ? "the site refused the download (403)" : code == 404 ? "the file is no longer on the site (404)" :
-                                   code == 429 ? "the site is busy. Try again later (429)" : "the site has a problem. Try again later";
-                    } else {
-                        v = HttpHeader(head, "Transfer-Encoding");
-                        chunked = v && !_strnicmp(v, "chunked", 7);
-                        v = HttpHeader(head, "Content-Length");
-                        total = v ? (DWORD)atoi(v) : 0;
-                        left = chunked ? 0 : v ? total : 0xFFFFFFFFu;
-                        ok = TRUE;
-                        for (;;) {
-                            if (chunked && !left) {
-                                char line[32];
-                                if (!TlsLine(t, line, sizeof line)) ok = FALSE;
-                                else left = strtoul(line, NULL, 16);
-                                if (!ok || !left) break;
-                            }
-                            if (!left) break;
-                            n = TlsRead(t, buf, left < 4096 ? left : 4096);
-                            if (!n) {
-                                ok = left == 0xFFFFFFFFu && !s_netErr[0];
-                                break;
-                            }
-                            if (left != 0xFFFFFFFFu) left -= n;
-                            if (s_netStop || !sink(ctx, buf, n, total)) {
-                                ok = FALSE;
-                                if (!s_netErr[0]) s_netErr = "stopped";
-                                break;
-                            }
-                            if (chunked && !left) {
-                                char line[8];
-                                if (!TlsLine(t, line, sizeof line)) { ok = FALSE; break; }
-                            }
-                        }
-                        if (!ok && !s_netErr[0]) s_netErr = "the connection was lost";
+        web = WebOpen(host, path, head, 4096);
+        if (!web || (web < 0 && !NetConnect(host))) break;
+        if (web > 0 || (TlsOpen(t, host) && TlsAsk(t, buf, head, host, path))) {
+            code = !_strnicmp(head, "HTTP/1.", 7) ? (DWORD)atoi(head + 9) : 0;
+            v = HttpHeader(head, "Location");
+            if (code >= 301 && code <= 308 && v) {
+                v[strcspn(v, "\r\n")] = 0;
+                if (v[0] == '/') _snprintf(url, 1023, "https://%s%s", host, v);
+                else _snprintf(url, 1023, "%s", v);
+                again = TRUE;
+            } else if (code != 200) {
+                s_netErr = code == 403 ? "the site refused the download (403)" : code == 404 ? "the file is no longer on the site (404)" :
+                           code == 429 ? "the site is busy. Try again later (429)" : "the site has a problem. Try again later";
+            } else {
+                v = HttpHeader(head, "Transfer-Encoding");
+                chunked = web < 0 && v && !_strnicmp(v, "chunked", 7);
+                v = HttpHeader(head, "Content-Length");
+                total = v ? (DWORD)atoi(v) : 0;
+                left = chunked ? 0 : v ? total : 0xFFFFFFFFu;
+                ok = TRUE;
+                for (;;) {
+                    if (chunked && !left) {
+                        char line[32];
+                        if (!TlsLine(t, line, sizeof line)) ok = FALSE;
+                        else left = strtoul(line, NULL, 16);
+                        if (!ok || !left) break;
                     }
-                } else if (!s_netErr[0]) s_netErr = "the connection was lost";
+                    if (!left) break;
+                    n = left < NET_PART ? left : NET_PART;
+                    n = web > 0 ? WebRead(buf, n) : TlsRead(t, buf, n);
+                    if (!n) {
+                        ok = left == 0xFFFFFFFFu && !s_netErr[0];
+                        break;
+                    }
+                    if (left != 0xFFFFFFFFu) left -= n;
+                    if (s_netStop || !sink(ctx, buf, n, total)) {
+                        ok = FALSE;
+                        if (!s_netErr[0]) s_netErr = "stopped";
+                        break;
+                    }
+                    if (chunked && !left) {
+                        char line[8];
+                        if (!TlsLine(t, line, sizeof line)) { ok = FALSE; break; }
+                    }
+                }
+                if (!ok && !s_netErr[0]) s_netErr = "the connection was lost";
             }
         }
-        NetClose();
+        if (web > 0) WebClose();
+        else NetClose();
     }
     if (!ok && !s_netErr[0]) s_netErr = "the link does not work";
     if (s_netStop) s_netErr = "stopped";
