@@ -3,5 +3,6 @@
 Thanks for playing with doa4mods!
 Keep in mind that some of the imported old DOA models have some issues that will be fixed in the next updates. Hope you don't mind.
 # Open MODS in the main menu to download new mods from GameBanana
+Want to make your own costume? Download the Blender Add-on at https://github.com/sheikproject/Various-Blender-Plugins/releases and start modding!
 Questions or problems? Visit github.com/sheikproject/DOA4Mods
 Don't forget to follow SheikProject in Twitter to not miss any news, and if you want, you can support at https://ko-fi.com/sheikproject
