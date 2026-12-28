@@ -1,6 +1,7 @@
 # One line for each piece of news. It slides over the main menu of the game.
 # Lines that start with # are not shown.
 Thanks for playing with doa4mods!
-Open MODS in the main menu to download new mods from GameBanana
+Keep in mind that most of the imported old DOA models have some issues that will be fixed in the next updates. Hope you don't mind.
+# Open MODS in the main menu to download new mods from GameBanana
 Questions or problems? Visit github.com/sheikproject/DOA4Mods
 Don't forget to follow SheikProject in Twitter to not miss any news, and if you want, you can support at https://ko-fi.com/sheikproject
