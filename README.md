@@ -33,7 +33,7 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 
 **Mod manager for PC**
 - Add, preview, edit and remove mods in Windows, without editing files by hand. See [the mod manager guide](docs/manager.md).
-- Import costumes and story characters from your own copy of DOA2 Ultimate, DOA3 or DOA2 Hard*Core.
+- Import costumes and story characters from your own copy of DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core.
 
 The [wiki](https://github.com/sheikproject/DOA4Mods/wiki) explains everything step by step, with pictures.
 
