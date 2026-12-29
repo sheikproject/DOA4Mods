@@ -1,5 +1,22 @@
 # Changes
 
+## 1.31
+- New Model Editor in the mod manager. It replaces the Specular Editor and the Textures tab, and saves all your changes in the costume's own files.
+- Model Editor: change the color, specular and transparency of each part, and give it a normal map, UV light, specular texture or reflection.
+- Model Editor: slide a texture, or animate it with several pictures or an animated .gif.
+- Model Editor: make taunt effects from your own pictures. The preview shows every change while you drag a slider.
+- Model Editor: choose which head to edit, and copy the look of one part to others.
+- Mod manager: import costumes from DOA1 Ultimate, with facial expressions, moving hands and physics. In the game they have their own list, DOA1U.
+- Mod manager: import all costumes of a game at once, or select the ones you want. Set the folders of your older games once in Options.
+- Mod manager: Kasumi's DOA2 Hard*Core costumes come with three hairstyles: braid, ponytail and long hair.
+- Mod manager: imported fighters blink, speak and show expressions, and their chest physics match DOA4's.
+- Mod manager: fixed stretched hair and cuffs, misplaced clothes physics, and missing specular and reflections on imported costumes. Import your costumes again to get these fixes.
+- Mod manager: the Music tab shows every fighter's default song and plays the game's own songs.
+- Mod manager: the window and the preview are faster.
+- Mods menu: press Left or Right on the D-pad to show the mods of one fighter. Stages have their own list.
+- Music menu: see and listen to the song of every fighter, and choose the remixes for The Crash Club.
+- Fixed the position of the Download line in the Mods menu, and missing signs in the update window.
+
 ## 1.30
 - The main menu shows the 5 newest mods from GameBanana, with their pictures. LB and RB change the mod, and X opens it in the Mods menu.
 - News about doa4mods slides over the main menu.
