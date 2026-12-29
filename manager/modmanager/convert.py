@@ -79,8 +79,8 @@ def main():
             c = by[tuple(x['key'])]
             c.char, c.others = x['char'], [by[c.game, n] for n in x['others']]
             files = []
-            for stem, tpr, cat in c.files():
-                a, b = Path(x['folder']) / (stem + '.tpr'), Path(x['folder']) / (stem + '.cat')
+            for i, (stem, tpr, cat) in enumerate(c.files()):        # two costumes can have a hairstyle with the same name
+                a, b = (Path(x['folder']) / ('%s_%d%s' % (c.stem, i, e)) for e in ('.tpr', '.cat'))
                 a.write_bytes(tpr)
                 b.write_bytes(cat)
                 files.append((stem, str(a), str(b)))

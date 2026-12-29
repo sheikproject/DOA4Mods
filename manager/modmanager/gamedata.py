@@ -18,6 +18,8 @@ _COUNT = dict(aya=6, bas=4, bay=3, boy=5, bra=4, cri=7, ein=5, gen=5, hak=20, he
               lei=13, leo=4, lis=5, rtm=5, ryu=4, spa=8, tin=6, tng=3, zac=5)
 DISC = {'%s%02d' % (p, k) for p, n in _COUNT.items() for k in range(n)} | {'alp01'}
 DISC -= PLACEHOLDER
+# how many bodies and hairstyles DOA4 itself has of each fighter, and how many pairs of them it shows
+LISTED = {0: (5, 4), 1: (6, 5), 2: (5, 4), 3: (5, 4), 4: (4, 4), 5: (31, 28), 6: (5, 4), 7: (7, 5), 8: (4, 4), 9: (4, 4), 10: (20, 7), 11: (5, 4), 12: (48, 70), 13: (6, 6), 14: (5, 4), 15: (10, 20), 16: (2, 2), 17: (3, 2), 18: (8, 7), 19: (4, 3), 20: (7, 4), 21: (10, 11), 22: (5, 1), 23: (31, 1), 24: (3, 3)}
 
 # extra parts (hair) the game has: the choices offered per character; the first is the default
 HAIR = {2: ['janAA'], 3: ['einAA'], 5: ['kasAA, kasBA, kasCA, kasDA', 'kasAA', 'kasBA', 'kasCA', 'kasDA'],
@@ -85,6 +87,7 @@ BGM = [('zack', 0), ('tina', 1), ('jannlee', 2), ('ein', 3), ('hayabusa', 4), ('
        ('leon', 8), ('bass', 9), ('kokoro', 10), ('hayate', 11), ('leifang', 12), ('ayane', 13), ('eliot', 14), ('lamariposa', 15),
        ('alpha152', 16), ('tengu', 17), ('spartan458', 18), ('bradwong', 19), ('christie', 20), ('hitomi', 21), ('bayman', 24)]
 BGM = [(k, CHARS[c][0], c) for k, c in BGM] + [('main_menu', 'Main menu', None), ('demo', 'Opening demo', None), ('training', 'Training', None)]
+BGM += [(k + '_remix', n + ': Remix', c) for k, n, c in BGM if c is not None]     # what plays in The Crash Club
 
 OPTIONS = [  # key, label, what it does, values
     ('hidden_costumes', 'Hidden costumes', "Adds costumes the game keeps hidden, such as Helena's opera dress and Kokoro's kimonos", '01'),

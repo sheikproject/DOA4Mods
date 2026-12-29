@@ -1,4 +1,4 @@
-"""The Import window: costumes of DOA2 Ultimate, DOA3 and DOA2 Hard*Core for DOA4, shown on the model viewer before they are added."""
+"""The Import window: costumes of DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core for DOA4, shown on the model viewer before they are added."""
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +11,7 @@ import olddisc
 import shine
 from convert import Converter
 
+MOST, PAIRS = 96, 128           # costumes and hairstyles of one fighter (doa4mods.c: MAX_COSTUMES, MAX_COSTUME_MAP)
 WHITE, YELLOW, GREEN, RED = (240, 244, 244), (255, 214, 90), (124, 252, 124), (255, 112, 112)
 
 
@@ -21,12 +22,74 @@ def name(c):
 class OldGames:
     old = None          # {'costumes': [...], 'on': [names], 'made': {name: (tpr, cat) or the reason it failed}, 'asked': set, 'hair': number}
 
+    def old_places(self):
+        """{game: its folder or .iso} of the old games that were set and are still there"""
+        have = self.conf.get('old_games')
+        return {g: have[g] for g in olddisc.GAMES if isinstance(have, dict) and have.get(g) and Path(have[g]).exists()}
+
     def old_menu(self):
+        have = self.old_places()
+        # the disc of DOA2 Ultimate has some costumes of DOA3 too
+        items = [(g, lambda g=g: self.old_open([have[g]], [g] + [olddisc.DOA3] * (g == olddisc.DOA2))) for g in have]
+        if len(have) > 1:
+            items.append(('All of them', lambda: self.old_open(list(dict.fromkeys(have.values())), list(have))))
+        other = 'Another disc' if have else 'Disc'
         self.modal = dict(kind='menu', title='IMPORT COSTUMES', sel=0, lines=[
-            'Add costumes and story characters from DOA2 Ultimate, DOA3 or DOA2 Hard*Core (PlayStation 2, Japan).',
-            'Where do you have that game?'],
-            items=[('Disc image (.iso)...', self.old_iso), ('Game folder...', self.old_folder),
-                   ('Single files (.xpr and .cat, .afs, .psp, rom_00.bin)...', self.old_files)])
+            'Add costumes and story characters from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core (PlayStation 2, Japan).',
+            'Which game?' if have else 'Where do you have that game? Set the game folders once, and you are not asked again.'],
+            items=items + [(other + ' image (.iso)...', self.old_iso), ('Another game folder...' if have else 'Game folder...', self.old_folder),
+                           ('Single files (.xpr and .cat, .afs, .psp, rom_00.bin)...', self.old_files), ('Set the game folders...', self.old_places_menu)])
+        self.dirty = True
+
+    def old_places_menu(self, at=0):
+        """where the old games are"""
+        have = self.old_places()
+
+        def short(p):
+            return p if len(p) < 44 else '..' + p[-42:]
+        self.modal = dict(kind='menu', title='OLD GAME FOLDERS', sel=at, lines=['Click a game to choose its folder or its disc image (.iso). IMPORT... then opens it without asking.'],
+                          items=[('%s:   %s' % (g, short(have[g]) if g in have else 'not set'), lambda g=g: self.old_place(g)) for g in olddisc.GAMES] + [('Close', None)])
+        self.dirty = True
+
+    def old_place(self, game):
+        def folder():
+            check(filedialog.askdirectory(title='Choose the folder of %s' % game, initialdir=self.old_places().get(game) or self.conf.get('old') or None))
+
+        def image():
+            check(filedialog.askopenfilename(title='Choose the disc image of %s' % game, initialdir=self.conf.get('old') or None, filetypes=[('Game discs', '*.iso *.xiso'), ('All', '*.*')]))
+
+        def back():
+            self.old_places_menu(olddisc.GAMES.index(game))
+
+        def keep(new):
+            self.conf['old_games'] = {**self.old_places(), **new}
+            self.save_conf()
+
+        def forget():
+            keep({game: ''})
+            back()
+
+        def check(path):
+            if not path:
+                return back()
+            self.modal, self.dirty = None, True
+            self.say('Looking for the costumes of %s...' % game, WHITE, 600)
+
+            def done(found, e):
+                self.toast = None
+                games = {c.game for c in found or ()}
+                if game in games:       # one folder can have several of the games
+                    old = self.old_places()
+                    keep({g: str(path) for g in games if g == game or g not in old and g in (olddisc.DOA1, olddisc.DOA2)})
+                    self.say('%s: found %d costumes' % (game, sum(c.game == game for c in found)), GREEN)
+                else:
+                    self.say(str(e) if isinstance(e, ValueError) else 'It could not be read: %s' % e if e else 'This is %s, not %s' % (' and '.join(sorted(games)), game), RED, 10)
+                back()
+            self.later(lambda: olddisc.costumes([path]), done)
+        items = [('Choose the folder...', folder), ('Choose a disc image (.iso)...', image)]
+        if game in self.old_places():
+            items.append(('Forget this folder', forget))
+        self.modal = dict(kind='menu', title=game.upper().replace('*', ' '), lines=[self.old_places().get(game) or 'Where do you have this game?'], items=items + [('Back', back)], sel=0)
         self.dirty = True
 
     def old_iso(self):
@@ -40,7 +103,7 @@ class OldGames:
         self.old_open(filedialog.askopenfilenames(title='Choose the costume files', initialdir=self.conf.get('old') or None,
                                                   filetypes=[('Costumes', '*.xpr *.cat *.afs *.psp rom_00.bin'), ('All', '*.*')]))
 
-    def old_open(self, paths):
+    def old_open(self, paths, games=()):
         paths = [p for p in paths or () if p]
         if not paths:
             return
@@ -50,6 +113,9 @@ class OldGames:
         def done(found, e):
             if e:
                 return self.say(str(e) if isinstance(e, ValueError) else 'The files could not be read: %s' % e, RED, 10)
+            found = [c for c in found if not games or c.game in games]
+            if not found:
+                return self.say('There are no costumes of %s any more in the folder you set' % ' and '.join(games), RED, 10)
             self.toast = None
             self.old_end()
             self.old = dict(costumes=found, on=[], made={}, asked=set(), hair=0, helpers=Converter(paths), lock=threading.Lock(), locks={})
@@ -62,10 +128,16 @@ class OldGames:
             out.setdefault((c.game, c.fighter), []).append(c)
         return out
 
+    def old_again(self):
+        """the list of the games again"""
+        self.old_end()
+        self.model = None
+        self.old_menu()
+
     def old_fighters(self, at=None):
         """whose costumes"""
         groups = self.old_groups()
-        if len(groups) == 1 and at is None:
+        if len(self.old['costumes']) == 1:
             return self.old_list(next(iter(groups)))
         games = {g for g, _ in groups}
         items = [('%s%s   (%d)' % ('Unknown fighter' if c is None else name(c), '   ' + g if len(games) > 1 else '', len(v)),
@@ -73,8 +145,53 @@ class OldGames:
         n = len(self.old['on'])
         if n:
             items.append(('Import the %d costume%s you chose' % (n, 's' * (n > 1)), self.old_import))
-        self.modal = dict(kind='menu', title='IMPORT COSTUMES', items=items, sel=list(groups).index(at) if at in groups else 0,
-                          lines=['Found %d costumes. Choose a fighter.' % len(self.old['costumes'])])
+        if len(self.old['costumes']) > 1:
+            items.insert(0, ('Import all costumes...', lambda: self.old_all(at)))
+        items.insert(1, ('Back to the list of games', self.old_again))
+        self.modal = dict(kind='menu', title='IMPORT COSTUMES', items=items, back=self.old_again, sel=list(groups).index(at) + 2 if at in groups else 0,
+                          lines=['Found %d costumes. Import all of them, or choose a fighter to select them one by one.' % len(self.old['costumes'])])
+        self.dirty = True
+
+    def old_room(self, costumes):
+        """-> (the ones that fit, the ones that do not): DOA4 can show MOST costumes and hairstyles of one fighter"""
+        used, fit, left = {i: list(G.LISTED.get(i, (0, 0))) for i in G.CHARS}, [], []
+
+        def add(i, hairs):
+            files, pairs = used[i][0] + 1 + hairs, used[i][1] + max(1, hairs)
+            if files > MOST or pairs > PAIRS:
+                return False
+            used[i] = [files, pairs]
+            return True
+        for s in self.lib.costumes():
+            if (s.get('char') or '').isdigit() and int(s.get('char')) in used:
+                add(int(s.get('char')), len(self.lib.hair_items(s)))
+        for c in costumes:
+            (fit if add(c.char, len(c.others) + 1 if c.others else 0) else left).append(c)
+        return fit, left
+
+    def old_all(self, at=None, people=True):
+        """every costume at once, without the ones that are in the list already"""
+        have = {Path((s.get('tpr') or '').lower()).stem for s in self.lib.costumes()}
+        new = [c for c in self.old['costumes'] if c.stem.lower() not in have and c.char is not None and not isinstance(self.old['made'].get(c.key), str)]
+        npc = sum(c.npc for c in new)
+        fit, left = self.old_room([c for c in new if people or not c.npc])
+        lines = ['This adds %d costumes to your list, with all their hairstyles.%s' % (len(fit), ' %d of them are story characters.' % sum(c.npc for c in fit) if npc and people else '') if fit else 'There is nothing to add.']
+        if len(new) < len(self.old['costumes']):
+            k = len(self.old['costumes']) - len(new)
+            lines.append('%d costume%s in your list already.' % (k, ' is' if k == 1 else 's are'))
+        if left:
+            who = {}
+            for c in left:
+                who[c.char] = who.get(c.char, 0) + 1
+            lines.append('No room: DOA4 can only have %d costumes and hairstyles per fighter. Left out: %s.' % (MOST, ', '.join('%d of %s' % (n, G.CHARS[i][0]) for i, n in who.items())))
+
+        def go():
+            self.old['on'] = [c.key for c in fit]
+            self.old_import()
+        items = [('Import %d costume%s' % (len(fit), 's' * (len(fit) != 1)), go)] if fit else []
+        if npc:
+            items.append(('Leave the story characters out' if people else 'Add the story characters too', lambda: self.old_all(at, not people)))
+        self.modal = dict(kind='menu', title='IMPORT ALL COSTUMES', lines=lines, items=items + [('Back', lambda: self.old_fighters(at))], sel=0)
         self.dirty = True
 
     def old_list(self, group):
@@ -155,7 +272,7 @@ class OldGames:
     def old_back(self):
         group = self.modal['group']
         self.modal, self.dirty = None, True
-        if len(self.old_groups()) > 1:
+        if len(self.old['costumes']) > 1:
             self.old_fighters(group)
 
     def old_convert(self, c, still=lambda: True):
@@ -251,15 +368,24 @@ class OldGames:
         m = self.modal = dict(kind='menu', title='IMPORT', lines=['Importing %d costume%s...' % (n, 's' * (n > 1))], items=[], sel=0, must=True)
         self.dirty = True
 
+        def stop():
+            old['stop'] = True
+            m.update(items=[], lines=['Stopping...'])
+            self.modal, self.dirty = m, True
+        if n > 3:
+            m['items'] = [('Stop', stop)]
+
         def job():
             made, bad = [], []
             with ThreadPoolExecutor(old['helpers'].count) as ex:
-                for i, (c, r) in enumerate(zip(todo, ex.map(self.old_convert, todo))):
+                for i, (c, r) in enumerate(zip(todo, ex.map(lambda c: None if old.get('stop') else self.old_convert(c), todo))):
+                    if r is None:
+                        continue
                     if isinstance(r, str):
                         bad.append((c, r))
                     else:
                         made.append(M.add_costume(self.lib, c.char, [(k, a.read_bytes(), b.read_bytes()) for k, a, b in r]))
-                    if n > 1:
+                    if n > 1 and not old.get('stop'):
                         m['lines'] = ['Importing %d costumes... %d of them done' % (n, i + 1)]
                         self.results.put((lambda *_: None, (None, None)))       # draw it
             return made, bad
@@ -275,6 +401,8 @@ class OldGames:
                 self.show_added(names)
                 text = '%d costume%s added%s' % (len(names), 's' * (len(names) > 1), ': ' + ', '.join(names) if len(names) < 5 else '')
                 self.say(text + ('. These did not work: ' + ', '.join(c.title for c, _ in bad) if bad else ''), YELLOW if bad else GREEN, 10)
+            elif old.get('stop'):
+                self.say('Nothing was imported', YELLOW)
             elif bad:
                 self.say('%s: %s' % (bad[0][0].title, bad[0][1]), RED, 10)
         self.later(job, done)

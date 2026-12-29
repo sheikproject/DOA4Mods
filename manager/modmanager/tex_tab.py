@@ -20,8 +20,8 @@ PICTURES = [('Pictures', '*.png *.dds *.tga *.jpg *.jpeg *.bmp *.webp'), ('All',
 UNDO_BYTES = 96 << 20
 UV_LINE = (120, 255, 160)
 UV_ROW = 70, 70, 62, 38, 50, 60, 62        # how wide the buttons of the second row are
-THUMB, ROW = 65, 69
-NAMED = {'Colour': 'Color', 'Normal': 'Normal map', 'Lightmap': 'Shading', 'Shine mask': 'Shine', 'Not used': 'Not used'}
+THUMB, ROW, BIG = 65, 69, 112
+NAMED = {'Colour': 'Color', 'Normal': 'Normal map', 'Lightmap': 'Shading', 'Shine mask': 'Specular', 'Not used': 'Not used'}
 DRAWN = {'see': 'See-through: the darker a spot is in ALPHA, the more you see through it on the model',
          'cut': 'Cut-out: spots that are dark in ALPHA are holes in the model, all others are solid',
          'solid': 'Always solid: the game ignores the transparency of this texture on this part of the model'}
@@ -191,12 +191,13 @@ class TexTab:
         if not p:
             return None
         try:
-            st = Path(p).stat()
-            key = (st.st_mtime_ns, st.st_size)
+            f = self.me_shown()[2 * part]       # with the changes of the other pages
+            st = Path(f).stat()
+            key = (f, st.st_mtime_ns, st.st_size)
             if p not in self.tx_files or self.tx_files[p][0] != key:
                 for k in [k for k in self.tx_files if k not in self.model['paths']]:
                     del self.tx_files[k]
-                self.tx_files[p] = key, T.Tpr(Path(p).read_bytes())
+                self.tx_files[p] = key, T.Tpr(Path(f).read_bytes())
                 self.tx_thumb = {k: v for k, v in self.tx_thumb.items() if k[0] != p}
         except (OSError, ValueError, IndexError, T.struct.error):
             return None
@@ -278,29 +279,33 @@ class TexTab:
             self.tx_send[k] = None
         self.tx_stale = True
 
-    def tx_thumb_of(self, k):
-        key = self.tx_key(k)
+    def tx_thumb_of(self, k, size=THUMB):
+        own, t = self.tx_key(k), self.tx_part(k[0])
+        key = own if size == THUMB else (*own, size)
+        if t is None or k[1] >= len(t.textures):
+            return None
         if key not in self.tx_thumb:
             self.tx_thumb[key] = None
-            t, e, clear = self.tx_part(k[0]), self.tx_edit.get(key), self.tx_clear(k)
+            e, clear = self.tx_edit.get(own), self.tx_clear(k)
 
             def job():
                 px = e.out() if e else t.decode(k[1])
                 im = Image.fromarray(px if clear else px[..., :3])
                 if clear:
                     im = im.convert('RGBa')
-                im = im.resize((THUMB, THUMB), Image.BILINEAR if px.shape[0] < THUMB else Image.BOX)
+                im = im.resize((size, size), Image.BILINEAR if px.shape[0] < size else Image.BOX)
                 return Image.fromarray(over_checks(np.array(im.convert('RGBA')))) if clear else im
 
             def done(im, err):
                 if key in self.tx_thumb:
-                    self.tx_thumb[key] = im or Image.new('RGB', (THUMB, THUMB), (60, 20, 20))
+                    self.tx_thumb[key] = im or Image.new('RGB', (size, size), (60, 20, 20))
             self.later(job, done)
         return self.tx_thumb[key]
 
     def tx_touch(self):
         """after a change: a new small picture"""
         self.tx_thumb.pop(self.tx_key(), None)
+        self.tx_thumb.pop((*self.tx_key(), BIG), None)
         self.dirty = True
 
     # ------------------------------------------------------------ every tick
@@ -657,15 +662,26 @@ class TexTab:
         except Exception as e:
             self.say('That did not work: %s' % e, RED, 8)
 
+    def tx_dirty(self):
+        return any(e.changed for e in self.tx_mine().values())
+
     def tx_save(self, want=None):
-        if not any(e.changed for e in self.tx_mine().values()):
-            return self.say('You have not changed any texture yet', RED)
-        s, hair, key = self.section(), self.hair_i, self.cur
+        if not self.tx_dirty() and not self.me_changed():
+            return self.say('You have not changed anything yet', RED)
+        s, hair, key, w = self.section(), self.hair_i, self.cur, self.me_on()
+        try:
+            files = self.me_files()
+        except (ValueError, OSError, T.struct.error) as e:
+            return self.say('It was not saved: %s' % e, RED, 9)
 
         def put(data):
-            r = self.do(lambda: self.lib.save_textures(s, data, hair, want))
+            r = self.do(lambda: self.lib.save_models(s, {k: (v, files[k][1] if k in files else None) for k, v in data.items()}, hair, want) if files else
+                        self.lib.save_textures(s, data, hair, want))
+            if r and files:
+                self.me_saved(w, r[0])
             if r and (key == self.cur or want):
                 self.cur = ('sec', r[0])
+                self.view_of = self.cur if self.view_of == key else self.view_of
             return r and r[1]
         self.tx_build((), put)
 
@@ -673,16 +689,17 @@ class TexTab:
         """the models with the painted textures (and those of the parts in also) to put({part: .tpr}); it gives the
         text to show, and the painting counts as saved (keep: it does not; only: just this part)"""
         mine = {k: e for k, e in self.tx_mine().items() if e.changed and only in (None, k[0])}
-        tprs = {part: self.tx_part(part) for part in {k[0] for k in mine} | set(also)}
+        files = {} if self.cur_stage() else self.me_files()
+        tprs = {part: files[part][0] if part in files else self.tx_part(part).b for part in {k[0] for k in mine} | set(also) | (set(files) if only is None else set())}
         px = {k: e.out() for k, e in mine.items()}
         old_keys = [self.tx_key(k) for k in mine]
-        self.modal = dict(kind='menu', title='SAVING', lines=['Saving %d texture%s...' % (len(px), '' if len(px) == 1 else 's')], items=[], sel=0, must=True)
+        self.modal = dict(kind='menu', title='SAVING', lines=['Saving %d texture%s...' % (len(px), '' if len(px) == 1 else 's') if px else 'Saving the model...'], items=[], sel=0, must=True)
         self.dirty = True
 
         def job():
             data = {}
             for part, t in tprs.items():
-                t = T.Tpr(t.b)
+                t = T.Tpr(t)
                 for (p, i), v in px.items():
                     if p == part:
                         t.replace(i, v)
@@ -753,7 +770,8 @@ class TexTab:
         if not cat or not now:
             self.say('Its .cat file is missing, so it cannot be saved', RED)
             return None
-        return now, cat.read_bytes()
+        files = self.me_files()
+        return now, files[self.tx_side][1] if self.tx_side in files else cat.read_bytes()
 
     def tx_to_file(self):
         pair = self.tx_pair()
@@ -791,8 +809,8 @@ class TexTab:
         self.tx_build((side,), put, False, side)
 
     def tx_save_as(self):
-        if not any(e.changed for e in self.tx_mine().values()):
-            return self.say('You have not changed any texture yet', RED)
+        if not self.tx_dirty() and not self.me_changed():
+            return self.say('You have not changed anything yet', RED)
         what = 'stage' if self.cur_stage() else 'costume'
         self.ask_text('NEW ' + what.upper(), 'Type a name for the new %s. Use letters, numbers, _ and - only' % what,
                       self.lib.ini.free_name((self.cur[1].lower() if what == 'stage' else self.cur[1]) + '_recolor'), self.tx_save)
@@ -827,7 +845,7 @@ class TexTab:
         if ks and getattr(self, 'tx_fitted', None) != self.tx_key():      # another picture: all of it in view
             self.tx_fitted, self.tx_zoom, self.tx_stale = self.tx_key(), None, True
         mine = {k for k, e in self.tx_mine().items() if e.changed}
-        name, size = self.title() + (' *' if mine else ''), 20
+        name, size = self.title() + (' *' if mine or self.me_changed() else ''), 20
         while size > 13 and s.width(name, size) > 220:
             size -= 1
         s.text(im, x0 + 14, y0 + 7 + (20 - size) // 2, name, size, YELLOW, width=224)
@@ -877,9 +895,9 @@ class TexTab:
                 y += 22
         real = self.cur[0] == 'sec'
         self.btn(im, (x0 + 8, y1 - 34, x0 + 84, y1 - 6), 'SAVE', self.tx_save, 'Save your changes in this %s. A copy of the original file is kept in the _original folder' % ('stage' if stage else 'costume') if real else
-                 "This is one of the game's own %s. Use SAVE AS NEW to make your own version of it" % ('stages' if stage else 'costumes'), enabled=bool(mine) and real, size=14)
+                 "This is one of the game's own %s. Use SAVE AS NEW to make your own version of it" % ('stages' if stage else 'costumes'), enabled=bool(mine or self.me_changed()) and real, size=14)
         self.btn(im, (x0 + 90, y1 - 34, x0 + 194, y1 - 6), 'EXPORT' if stage else 'SAVE TO...', self.tx_save_to, 'Save the stage files with your changes to a folder' if stage else 'Save this body or head as a .tpr file, or put it on another costume', size=14)
-        self.btn(im, (x0 + 200, y1 - 34, x1 - 8, y1 - 6), 'SAVE AS NEW', self.tx_save_as, 'Save as a new %s and leave this one as it is' % ('stage' if stage else 'costume'), enabled=bool(mine), size=14)
+        self.btn(im, (x0 + 200, y1 - 34, x1 - 8, y1 - 6), 'SAVE AS NEW', self.tx_save_as, 'Save as a new %s and leave this one as it is' % ('stage' if stage else 'costume'), enabled=bool(mine or self.me_changed()), size=14)
         # the tools under the picture
         a, b = CANVAS[0], CANVAS[3] + 6
         for i, (tool, label, tip) in enumerate((('paint', 'PAINT', 'Paint with the left mouse button. Right button moves the picture, wheel zooms'),

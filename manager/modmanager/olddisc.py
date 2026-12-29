@@ -1,4 +1,4 @@
-"""Finds the costumes of Dead or Alive 2 Ultimate, Dead or Alive 3 and Dead or Alive 2 Hard*Core in an .iso, in a game folder or in
+"""Finds the costumes of Dead or Alive 1 Ultimate, 2 Ultimate, 3 and 2 Hard*Core in an .iso, in a game folder or in
 single files."""
 import os
 import re
@@ -7,26 +7,35 @@ from pathlib import Path
 
 import numpy as np
 
+import doa1
 import doa2hc
 import doaimport as D
 import gamedata as G
 
 # characters of the old games that nobody can play, called by their file names: the fighter who is built most like them
-PEOPLE = {'lor': 7, 'mam': 7, 'yti': 7, 'wba': 9, 'chi': 6}
+PEOPLE = {'lor': 7, 'mam': 7, 'yti': 7, 'wba': 9, 'chi': 6, 'rai': 2, 'tra': 13}
 NPC = 'Other characters'
-DOA2, DOA3, DOAH = 'DOA2 Ultimate', 'DOA3', 'DOA2 Hard*Core'
-STEM = {DOA2: 'doa2_', DOA3: 'doa3_', DOAH: 'doahc_'}
+DOA1, DOA2, DOA3, DOAH = 'DOA1 Ultimate', 'DOA2 Ultimate', 'DOA3', 'DOA2 Hard*Core'
+GAMES = DOA1, DOA2, DOA3, DOAH
+STEM = {DOA1: 'doa1_', DOA2: 'doa2_', DOA3: 'doa3_', DOAH: 'doahc_'}
 # whose costumes the old names are, by DOA4's number of the fighter
-WHO = {DOA2: dict(zac=0, tin=1, jan=2, ein=3, ryu=4, kas=5, gen=6, hel=7, leo=8, bas=9, lei=12, aya=13, tng=17, kor=21, bay=24),
+WHO = {DOA1: dict(zac=0, tin=1, jan=2, ryu=4, kas=5, gen=6, lei=12, sam=24),
+       DOA2: dict(zac=0, tin=1, jan=2, ein=3, ryu=4, kas=5, gen=6, hel=7, leo=8, bas=9, lei=12, aya=13, tng=17, kor=21, bay=24),
        DOA3: dict(zac=0, tin=1, jan=2, kte=3, ryu=4, kas=5, gen=6, hik=7, bay=8, bas=9, nin=11, lei=12, aya=13, sui=19, gok=20, kor=21, sam=24, bni=4),
        DOAH: dict(zac=0, tin=1, jan=2, kte=3, ryu=4, kas=5, gen=6, hik=7, bay=8, bas=9, lei=12, aya=13, tng=17, sam=24)}
-for g, who in (DOA2, ('lor', 'mam', 'yti', 'wba')), (DOA3, ('chi',)), (DOAH, ('lor', 'mam', 'yti', 'wba')):
+for g, who in (DOA1, ('rai', 'tra')), (DOA2, ('lor', 'mam', 'yti', 'wba')), (DOA3, ('chi',)), (DOAH, ('lor', 'mam', 'yti', 'wba')):
     WHO[g].update({p: PEOPLE[p] for p in who})
 EXTRA = {'bni': 'Omega'} if G.TESTING else {}        # a fighter DOA4 does not have: he takes the place of the one above, in the Extras window of character select
 SECTOR = 2048
 IMAGES = '.iso', '.xiso'
 HARD = '.psp', '.tgs', '.apv', '.dat'       # the four files of a costume of Hard*Core
 ROM = 'slps_250.26', 'rom_00.bin'               # its program, and the file that everything else is in
+
+
+# Hard*Core has a costume of its own for every hairstyle of Kasumi: these wear the same clothes, the first with the braid, the
+# second with the ponytail. The rest has the ponytail and gets the braid of kas00
+HAIRS = {'kas00': ('kas07',), 'kas01': ('kas11',), 'kas03': ('kas12',), 'kas06': ('kas13',)}
+HAIR_NAMES = {'kas00': 'doahc_braid_kasAA', 'kas04': 'doahc_long_kasAA'}
 
 
 class Span:
@@ -184,6 +193,37 @@ class Hard:
         return doa2hc.pack(self.name, *[s.read() for s in self.spans])[self.which]
 
 
+class Skeleton:
+    """what stands in for the .cat of a costume of DOA1 Ultimate, which has none: its part of the game's program"""
+    size = 1 << 12
+
+    def __init__(self, program, name):
+        self.program, self.name = program, name
+
+    def read(self):
+        return self.program.pack(self.name)
+
+
+def first_game(files, paths):
+    """{name: (.xpr, Skeleton)} of the costumes of DOA1 Ultimate"""
+    mine = {Path(k).stem: s for k, s in files.items() if re.fullmatch(r'[a-z]{3}\d\d\.xpr', Path(k).name) and Path(k).stem[:3] in doa1.WHO and k[:-4] + '.cat' not in files}
+    if not mine:
+        return {}
+    programs = [s for k, s in files.items() if k.endswith('.xbe')]
+    for p in map(Path, paths):              # only the folder with the models was chosen: the program is above it
+        if p.suffix.lower() not in IMAGES:
+            for up in list(p.resolve().parents)[:3]:
+                try:
+                    programs += [Span(q) for q in up.iterdir() if q.suffix.lower() == '.xbe']
+                except OSError:
+                    pass
+    for s in programs:
+        if doa1.is_program(s):
+            program = doa1.Program(s.read())
+            return {n: (x, Skeleton(program, n)) for n, x in mine.items() if program.pack(n)}
+    return {}
+
+
 class Costume:
     def __init__(self, game, name, xpr, cat):
         self.game, self.name, self.xpr, self.cat = game, name, xpr, cat
@@ -219,6 +259,8 @@ class Costume:
 
     def convert(self, char=None, note=None, only=None):
         """-> (.tpr, .cat) for DOA4"""
+        if self.game == DOAH and self.name in doa2hc.TABLES.HEADS and only != 'head':
+            raise ValueError('only the hairstyle of %s is used' % self.name)
         return self._safe(lambda prefix: D.convert(self.xpr.read(), self.cat.read(), prefix, self.char if char is None else char, note, only))
 
     def _safe(self, go):
@@ -227,10 +269,20 @@ class Costume:
         except D.ImportFailed:
             raise
         except (ValueError, IndexError, KeyError, struct.error, ZeroDivisionError) as e:
-            raise ValueError('this costume is damaged, or it is not from DOA2 Ultimate, DOA3 or DOA2 Hard*Core (%s)' % e)
+            raise ValueError('this costume is damaged, or it is not from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core (%s)' % e)
+
+    def head(self):
+        """the same hairstyle is used by several costumes"""
+        self.done = self.done or self.convert(only='head')
+        return self.done
+
+    done = None
 
     def files(self):
         """-> [(name, .tpr, .cat)]: the costume, then its hairstyles when it has more than one"""
+        if self.game == DOAH and self.others:
+            return [(self.stem, *self.convert(only='body'))] + [(HAIR_NAMES.get(c.name) or c.stem + '_kasAA', *c.head()) for c in [self] + self.others]
+
         def body(c):
             return c._safe(lambda prefix: D.body_of(c.xpr.read(), c.cat.read(), prefix))
         if self.others:
@@ -249,7 +301,7 @@ class Costume:
 def same_body(game, name):
     """the first costume that has the same body: Kasumi and Lei Fang have theirs with several hairstyles"""
     m = re.fullmatch(r'(kas|lei)(\d\d)', name)
-    if not m or game == DOAH:
+    if not m or game in (DOA1, DOAH):
         return name
     n = int(m[2])
     if game == DOA2:
@@ -271,6 +323,21 @@ def game_of(cat):
 
 
 def costumes(paths):
+    """[Costume] of folders, .isos and single files. Every folder and disc is read on its own: two games have files of the same name"""
+    whole = [p for p in paths if Path(p).is_dir() or Path(p).suffix.lower() in IMAGES]
+    single, out = [p for p in paths if p not in whole], {}
+    for some in [[p] for p in whole] + [single] * bool(single or not whole):
+        for c in read(some):
+            out.setdefault(c.key, c)
+    return in_order(out.values())
+
+
+def in_order(costumes):
+    order = {i: k for k, i in enumerate(sorted(G.CHARS, key=lambda i: G.CHARS[i][0]))}
+    return sorted(costumes, key=lambda c: (c.game, 100 if c.npc else order.get(c.char, 99), len(c.name) == 5 and c.name[3] == 'a', c.name))
+
+
+def read(paths):
     """[Costume] of an .iso, a game folder, or single files (.xpr with .cat, .afs, rom_00.bin, the four of Hard*Core)"""
     files, single = {}, False
     for p in map(Path, paths):
@@ -300,7 +367,7 @@ def costumes(paths):
             raise ValueError("SLPS_250.26 has to be in the same folder as rom_00.bin. The names of the costumes are in it")
         for n, q in inside_rom(program, s).items():
             files.setdefault(k[:-len(ROM[1])] + n, q)
-    out = {}
+    out, heads = {}, {}
 
     def add(name, xpr, cat, any_name=False, game=None):
         if xpr is None or cat is None or xpr.size < 256 or cat.size < 256:
@@ -328,10 +395,20 @@ def costumes(paths):
     for k, s in sorted(files.items()):
         if k.endswith('.xpr') and k[:-4] + '.cat' in files and s.size > 256:
             add(Path(k).stem, s, files[k[:-4] + '.cat'], single)
+    for n, (x, s) in first_game(files, paths).items():
+        add(n, x, s, game=DOA1)
     for k in sorted(files):
         four, name = [files.get(k[:-4] + e) for e in HARD], Path(k).stem
-        if k.endswith('.psp') and name in doa2hc.TABLES.COSTUMES and name[:3] in WHO[DOAH] and all(q and q.size > (256, 256, 16, 256)[i] for i, q in enumerate(four)):
-            out.setdefault((DOAH, name), Costume(DOAH, name, Hard(name, four, 0), Hard(name, four, 1)))
+        if k.endswith('.psp') and name in doa2hc.KNOWN and name[:3] in WHO[DOAH] and all(q and q.size > (256, 256, 16, 256)[i] for i, q in enumerate(four)):
+            (heads if name in doa2hc.TABLES.HEADS else out).setdefault((DOAH, name), Costume(DOAH, name, Hard(name, four, 0), Hard(name, four, 1)))
+    if any(k[0] == DOAH for k in out):          # Kasumi's costumes get her braid, her ponytail and her long hair, like those of DOA3
+        have = {n: c for (g, n), c in {**out, **heads}.items() if g == DOAH}
+        for n, c in have.items():
+            if n[:3] == 'kas' and (DOAH, n) in out:
+                c.others = [have[x] for x in (*HAIRS.get(n, ('kas00',)), 'kas04') if x in have]
+        for n, *_ in HAIRS.values():
+            if n in have and any(have[n] in c.others for c in have.values() if c is not have[n]):
+                out.pop((DOAH, n), None)
     if not out:
         if single and any(k.endswith(HARD) for k in files):
             raise ValueError('A costume of DOA2 Hard*Core has four files with the same name (.psp, .tgs, .apv, .dat) in the same folder. '
@@ -339,13 +416,12 @@ def costumes(paths):
         if roms:
             raise ValueError('Only the Japanese version of DOA2 Hard*Core (SLPS_250.26) can be used')
         if any(re.search(r'(werone|wertwo)\.afs$', k) for k in files):
-            raise ValueError('This is Dead or Alive Xtreme 2. Its costumes cannot be imported yet, only the ones of DOA2 Ultimate, DOA3 and DOA2 Hard*Core')
+            raise ValueError('This is Dead or Alive Xtreme 2. Its costumes cannot be imported yet, only the ones of DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core')
         if single and any(k.endswith(('.xpr', '.cat')) for k in files):
             raise ValueError('A costume has two files with the same name, one .xpr and one .cat, in the same folder')
-        raise ValueError('There is no costume of DOA2 Ultimate, DOA3 or DOA2 Hard*Core in it')
+        raise ValueError('There is no costume of DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core in it')
     for k in list(out):             # hairstyles are not costumes of their own
         first = out.get((k[0], same_body(*k)))
         if first and first.key != k and first.char in G.HAIR:
             first.others.append(out.pop(k))
-    order = {i: k for k, i in enumerate(sorted(G.CHARS, key=lambda i: G.CHARS[i][0]))}
-    return sorted(out.values(), key=lambda c: (c.game, 100 if c.npc else order.get(c.char, 99), len(c.name) == 5 and c.name[3] == 'a', c.name))
+    return list(out.values())

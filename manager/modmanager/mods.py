@@ -352,8 +352,8 @@ class Library:
 
     @staticmethod
     def game_of(s):
-        """'2', '3' or 'hc': imported from DOA2 Ultimate, DOA3 or DOA2 Hard*Core (their files are called so), '': a mod"""
-        m = re.match(r'doa(2|3|hc)_[a-z]{3}a?\d', Path((s.get('tpr') or '').lower()).name)
+        """'1', '2', '3' or 'hc': imported from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core (their files are called so), '': a mod"""
+        m = re.match(r'doa(1|2|3|hc)_[a-z]{3}a?\d', Path((s.get('tpr') or '').lower()).name)
         return m[1] if m else ''
 
     @staticmethod
@@ -1066,6 +1066,26 @@ def body_slots(cat):
     except (struct.error, IndexError):
         pass
     return out
+
+
+def hidden_objects(cat):
+    """{object: 'reflections' or 'shadow'}: the objects a .cat keeps for the low poly model and for the shadow"""
+    out, seen, b = {}, set(), cat if isinstance(cat, bytes) else Path(cat).read_bytes()
+    try:
+        at = struct.unpack_from('>I', b, 4)[0]
+        while b[:4] == b'CAT\0' and struct.unpack_from('>I', b, at)[0]:
+            cmd, q = struct.unpack_from('>2I', b, at)
+            what = None
+            while cmd & 0xFFFF == 0x200 and b[q]:
+                if b[q] in (2, 4):
+                    what = 'reflections' if b[q] == 2 else 'shadow'
+                elif b[q] == 0x90:
+                    out.setdefault(b[q + 2], what) if what else seen.add(b[q + 2])
+                q += (b[q] >> 6) + 1
+            at += 4 * ((b[at] & 3) + 1)
+    except (struct.error, IndexError):
+        pass
+    return {k: v for k, v in out.items() if k not in seen}
 
 
 def own_head(cat):

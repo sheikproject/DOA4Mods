@@ -11,7 +11,7 @@ TOP, BOTTOM = 132, 596
 
 
 class MusicTab:
-    mu, mu_page, mu_cue, mu_who, mu_busy, mu_log = None, 0, None, 0, False, ()
+    mu, mu_page, mu_cue, mu_who, mu_busy, mu_log, mu_last = None, 0, None, 0, False, (), None
 
     def music(self):
         if self.mu is None:
@@ -38,7 +38,9 @@ class MusicTab:
         box = (40, TOP, 784, BOTTOM)
         self.panel(im, box)
         self.btn(im, (52, BOTTOM - 36, 222, BOTTOM - 8), 'SONGS', lambda: self.mu_go(0), "All songs: the game's and the ones you added", self.mu_page == 0)
-        self.btn(im, (232, BOTTOM - 36, 402, BOTTOM - 8), 'WHO PLAYS WHAT', lambda: self.mu_go(1), 'Choose which song plays for each fighter', self.mu_page == 1)
+        self.btn(im, (232, BOTTOM - 36, 402, BOTTOM - 8), 'WHO PLAYS WHAT', lambda: self.mu_go(1), 'Choose which song plays for each fighter. The remixes only play in The Crash Club', self.mu_page == 1)
+        if self.mu_page:
+            self.btn(im, (412, BOTTOM - 36, 582, BOTTOM - 8), 'STOP MUSIC', lambda: self.mu_do(lambda: m.play(None)), '')
         if self.mu_page == 0:
             self.btn(im, (412, BOTTOM - 36, 582, BOTTOM - 8), 'ADD NEW SONG...', self.mu_add, "Add a new song. The game's own songs stay")
         (self.mu_draw_who if self.mu_page else self.mu_draw_songs)(im, s, m, (44, TOP + 6, 780, BOTTOM - 44))
@@ -88,7 +90,7 @@ class MusicTab:
         y = b0[3] - 96
         im.paste((80, 100, 108), (b0[0] + 10, y - 4, b0[2] - 10, y - 3))
         song = m.song(c)
-        text = '%s: original song%s' % (c, ', does not repeat' if c in m.once else '')
+        text = "%s: the game's own song%s" % (c, ', does not repeat' if c in m.once else '')
         if song:
             self.mu_probe(c)
             lo, bad = m.loop(c), m.info.get(song['path'])
@@ -109,8 +111,9 @@ class MusicTab:
             if char is not None:
                 im.paste(s.face(char, 42, 24, True), (int(b[0]) + 12, int(b[1]) + 3))
             s.text(im, b[0] + 66, b[1] + 5, name, 19, YELLOW if on else WHITE)
-            v = self.mu_bgm(key)
-            s.text(im, b[0] + 300, b[1] + 6, m.label(v) if v else 'original', 18, GREEN if v else DIM, width=400)
+            v, own = self.mu_bgm(key), m.default(key)
+            s.text(im, b[0] + 270, b[1] + 6, m.label(v) if v else '%s (default)' % m.title(own), 18, GREEN if v else DIM, width=350)
+            self.btn(im, (b[2] - 88, b[1] + 3, b[2] - 6, b[3] - 3), 'LISTEN', lambda: (setattr(self, 'mu_who', i), self.mu_listen(m.cue(v) if v else own)), 'Hear the start of this song', size=15)
         self.rows_view(im, 'who', b0, len(G.BGM), 30, self.mu_who, draw)
 
     # ------------------------------------------------------------ actions
@@ -137,6 +140,7 @@ class MusicTab:
                 ('Name...', self.mu_name, "Change the name shown in the game's music menu", bool(c)),
                 ('Show' if c and m.hidden(c) else 'Hide', lambda: self.mu_do(lambda: (m.hide(c), self.mu_names())),
                  "Hide this song in the game's music menu, or show it again", bool(c)),
+                ('Listen', lambda: self.mu_listen(self.mu_cue), 'Hear the first two minutes of the song', bool(c)),
                 ('Play loop', self.mu_seam, 'Listen to the point where the song starts over', bool(lo) and c not in m.once),
                 ('Stop', lambda: self.mu_do(lambda: m.play(None)), '', True),
                 ('Loop...', self.mu_loop, 'Type where the repeating part starts and ends, in seconds', bool(lo) and c not in m.once),
@@ -188,8 +192,19 @@ class MusicTab:
         self.ask_text('LOOP', 'Type the start and the end in seconds, for example: 12.5 - 98.25', '%.3f - %.3f' % self.mu.loop(c)[:2],
                       lambda t: self.mu_do(lambda: self.mu.set_loop(c, t), 'Loop set'))
 
+    def mu_listen(self, c):
+        def done(path, error):
+            if error:
+                return self.say('Could not play it: %s' % error, RED, 8)
+            if self.mu_last == c:       # no other song was chosen in the meantime
+                self.mu.play(path)
+                self.say('Playing ' + self.mu.title(c))
+        self.mu_last = c
+        self.say('Reading the song...', DIM, 30)
+        self.later(lambda: self.mu.sample(c), done)
+
     def mu_seam(self):
-        c = self.mu_cue
+        c = self.mu_last = self.mu_cue
 
         def done(path, error):
             if error:
@@ -245,7 +260,7 @@ class MusicTab:
     def mu_pick(self):
         key, name, _ = G.BGM[self.mu_who]
         now = self.mu_bgm(key)
-        opts = [('Original song', 'default')] + [(n, c) for c, n in self.mu.choices()]
+        opts = [('%s (default)' % self.mu.title(self.mu.default(key)), 'default')] + [(n, c) for c, n in self.mu.choices()]
         self.modal = dict(kind='menu', title='SONG FOR ' + name.upper(), lines=[], items=[
             (t, lambda v=v: self.do(lambda: self.lib.edit(lambda i: i.set('bgm', key, v)), 'Song saved')) for t, v in opts],
             sel=next((i for i, o in enumerate(opts) if o[1] == now), 0))
@@ -264,8 +279,11 @@ class MusicTab:
             self.mu_cue = cues[max(0, min(len(cues) - 1, i + step))]
         elif k == 'A':
             self.mu_pick() if self.mu_page else self.action_menu(self.mu_actions())
-        elif k == 'X' and not self.mu_page and self.mu_cue:
-            a = self.mu_actions()[3]
-            a[3] and a[1]()
+        elif k == 'X' and self.mu_page:
+            key = G.BGM[self.mu_who][0]
+            v = self.mu_bgm(key)
+            self.mu_listen(self.mu.cue(v) if v else self.mu.default(key))
+        elif k == 'X' and self.mu_cue:
+            self.mu_listen(self.mu_cue)
         elif k == 'Y' and not self.mu_page:
             self.mu_add()

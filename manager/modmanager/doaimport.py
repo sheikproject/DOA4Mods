@@ -189,16 +189,16 @@ def looks(m, c, prefix):
     for k, p in enumerate(m.parts):
         for n, (*rest, (i, name, f, mirror)) in enumerate(p.meshes):
             f = own.get((k, i)) or key.get(f[8:11] if three else name) or f
-            p.meshes[n] = (*rest, look(f, mirror))
+            p.meshes[n] = (*rest, look(f, mirror, prefix == 'bni' and max(f[8:11]) >= 1.2))
 
 
-def look(f, mirror):
+def look(f, mirror, metal=False):
     """The old games measure the shine from the half angle, DOA4's shaders from the reflected light: the same spot needs a
     quarter of the power. DOA4 also gives the same skin and hair about a third of the strength (Ayane's skin .63 / 13 in
-    DOA3, .2 / 3 in DOA4; her hair 1.56 / 15 and .53 / 3)."""
+    DOA3, .2 / 3 in DOA4; her hair 1.56 / 15 and .53 / 3). Metal loses less: DOA4's own armour has 1 to 3."""
     power = min(f[16], 100) / 4
     return (tuple(min(max(v, 0), 2) for v in f[4:7]), tuple(min(max(v, 0), 2) for v in f[:3]),
-            tuple(min(max(v, 0), 5) / 3 for v in f[8:11]) if power > 0 else (0, 0, 0), max(power, 2) if power > 0 else 4, bool(mirror))
+            tuple(min(max(v, 0), 5) / (1.5 if metal else 3) for v in f[8:11]) if power > 0 else (0, 0, 0), max(power, 2) if power > 0 else 4, bool(mirror))
 
 
 def again(p, q):
@@ -303,18 +303,23 @@ def picture(d, f, w, h, at):
 
 # ------------------------------------------------------------------ the .cat
 
-def hang(cat, part, slot, groups, step, root, hits):
+def hang(cat, part, slot, groups, step, root, hits, still=None, moves=(.3, .6, .5, .012)):
     """one more chain for points of a body part that the old game never moves. groups: the points of every link, from the top;
-    step: the length of a link; hits: what it bumps into"""
+    step: the length of a link; hits: what it bumps into; still: when it does not hang straight down, (where every link points,
+    the push that holds it there, how much of the push the next link gets, its weight); moves: how much it stays behind, how much of its
+    speed it keeps, how stiff it is, how far it gets in a frame"""
     cat.d += bytes(cat.b - len(cat.d) & 15)
     at, p = len(cat.d) - cat.b, cat.m.parts[part]
-    node = [np.array(root) - (0, step * (i + 1), 0) for i in range(len(groups))]
-    points = b''.join(b''.join(struct.pack('<4f', *(p.pos[v] - n), 0) for v in g) + struct.pack('<4f', 999, 0, 0, 0) for g, n in zip(groups, node))
+    ways, push, less, weight = still or ([(0, -1, 0)] * len(groups), (.003, 0, 0), .3, .015)
+    ways = np.array(ways, float)
+    node = np.array(root) + step * np.cumsum(ways, 0)
+    frame = [along(w + (ways[i + 1] if i + 1 < len(ways) else 0)) for i, w in enumerate(ways)]
+    points = b''.join(b''.join(struct.pack('<4f', *((p.pos[v] - n) @ f), 0) for v in g) + struct.pack('<4f', 999, 0, 0, 0) for g, n, f in zip(groups, node, frame))
     words, hits = [32 * v for g in groups for v in g] + [0xFFFFFFFF], hits + b'\0\xff\0\0'
     a = at + 0x60
     b = a + len(hits)
     c = b + 8
-    cat.d += (struct.pack('<4B4f3f9f', len(node), slot, 0, 1, step, .015, .3, .6, *root, 0, .003, 0, 0, 0, .3, .5, .3, .012) +
+    cat.d += (struct.pack('<4B4f3f9f', len(node), slot, 0, 1, step, weight, *moves[:2], *root, 0, *push, 0, less, moves[2], .3, moves[3]) +
               struct.pack('<5I', 0, a, b, c, c + len(points))).ljust(0x60, b'\0') + hits + struct.pack('<4H', 0xFFFE, part, 0xFFFE, part) + points
     cat.d += struct.pack('<%dI' % len(words), *words)
     cat.added.append((1, 1, at))
@@ -713,7 +718,11 @@ class Swing:
             w[8] = self.put(('limb', p[8]), self.limb(p[8], d[r + 2])) if p[8] else 0
             if p[7]:
                 w[7] = self.put(('words', p[7], part), self.words(p[7], rows, part)[0] + b'\xff' * 4)
-            return d[r:r + 4] + struct.pack('>H', self.where[part][0]) + d[r + 5:r + 8] + bytes(3) + self.floats(o + 8, 11) + struct.pack('>14I', *w)
+            out = bytearray(d[r:r + 4] + struct.pack('>H', self.where[part][0]) + d[r + 5:r + 8] + bytes(3) + self.floats(o + 8, 11) + struct.pack('>14I', *w))
+            pull = struct.unpack_from('>f', out, 0x24)[0]
+            if d[r + 1] == 0 and d[r + 2] in (4, 8) and pull > 0 and not p[9] and not p[8]:
+                struct.pack_into('>f', out, 0x24, -pull)    # the left sleeve of Lauren was pulled up the arm: DOA4 wants a minus there
+            return bytes(out)
         if kind == 9:           # the light of Zack's alien costume when he taunts, just as in DOA4
             return struct.pack('>4I', *[self.where[k][0] for k in self.glow(d, r)], 0, 0)
         if kind == 12:          # the blue fire of Zack when he taunts: DOA4 still knows the record, doa4mods draws it
@@ -820,6 +829,25 @@ class Swing:
                 records['follow', low] = self.follow(part, low)
                 if records['follow', low]:
                     good.append((-6, -6, ('follow', low)))
+        for t, kind, key in list(good):         # the same movement for the low detail copies of loose hair
+            r = records.get(key) if key and kind == 1 else None
+            if t == 1 and r:
+                ps = Swing.parts_of_chain(self.cat, key[1])
+                if ps and all(k in self.cat.twins for k in ps):
+                    ids = [0x1000 | self.where[self.cat.twins[k]][0] for k in ps]
+                    at = u32(self.d, self.b + key[1] + 0x4C)
+                    head = struct.pack('>H', 0xFFFF) if at and struct.unpack_from('<H', self.d, self.b + at)[0] == 0xFFFF else b''
+                    out = self.put(('low out', key[1]), head + struct.pack('>%dH' % len(ids), *ids) + bytes(2 * (not head)))
+                    r = r[:0x4C] + struct.pack('>I', out) + r[0x50:]
+                    p, w = u32(self.d, self.b + key[1] + 0x50, 2)
+                    if p and w and head and struct.unpack_from('>I', r, 0x54)[0]:     # its points: they are stored in another way than those of the full part
+                        try:
+                            low = self.cat.twins[ps[0]]
+                            r = r[:0x54] + struct.pack('>I', self.put(('words', w, low), self.words(w, self.lists(p, r[0])[1], low)[0] + b'\xff' * 4)) + r[0x58:]
+                        except (KeyError, struct.error, IndexError):
+                            continue        # it stays still, it is only seen in reflections
+                    records['low', key[1]] = r
+                    good.append((1, 1, ('low', key[1])))
         for kind, key, record in self.seams(16 - sum(t == 5 for t, *_ in good), 16 - sum(t == -6 for t, *_ in good)):
             records[key] = record
             good.append((kind, kind, key))
@@ -841,7 +869,7 @@ class Swing:
         shift = at + len(recs)
         recs = bytearray(recs)
         for k, o in place.items():
-            for p in {1: range(0x48, 0x64, 4), 2: range(0x38, 0x70, 4), 5: range(0x1C, 0x34, 4), 7: range(4, 0x1C, 4), 12: (0x40,), -6: (8,), 'follow': (8,)}.get(k[0], ()):
+            for p in {1: range(0x48, 0x64, 4), 'low': range(0x48, 0x64, 4), 2: range(0x38, 0x70, 4), 5: range(0x1C, 0x34, 4), 7: range(4, 0x1C, 4), 12: (0x40,), -6: (8,), 'follow': (8,)}.get(k[0], ()):
                 v = struct.unpack_from('>I', recs, o - at + p)[0]
                 if v:
                     struct.pack_into('>I', recs, o - at + p, v + shift)
@@ -1148,7 +1176,11 @@ class Swing3(Swing):
         out, o = b'', self.b + at
         while self.d[o + 1] != 0xFF:
             bone = self.cat.twists.get(self.d[o], self.d[o])
-            out += bytes((TWIN.get(bone, bone),)) + self.d[o + 1:o + 4] + self.floats(o + 4 - self.b, 6)
+            kind, size = self.d[o + 1:o + 4], self.floats(o + 4 - self.b, 6)
+            if bone == 2 and kind[0] == 3 and np.allclose(np.frombuffer(size, '>f4')[:4], (0, .059, .023, .175), atol=6e-4):
+                # Kasumi's hips push her back flap away from her; DOA2 Ultimate gave the same flap flatter ones
+                kind, size = b'\4' + kind[1:], struct.pack('>6f', 0, .045, -.028, .165, .16, .104)
+            out += bytes((TWIN.get(bone, bone),)) + kind + size
             o += 0x1C
         return self.put(('shapes', at), out + b'\0\xff\0\0')
 
@@ -1166,6 +1198,38 @@ class Swing3(Swing):
         ends = bytes({15: 32, 16: 33, 17: 18, 18: 22}.get(v, v) for v in ends[:2]) + ends[2:]
         return struct.pack('>I2fI2f', axis, x, y, angle, low, high) + ends + struct.pack('>6f', .5, 1, 1, slip, 0, 0)
 
+    def hang(self, r, bone):
+        """where the first link of a chain points when it is still: its points and the vertices they move say it"""
+        d, usual = self.d, np.array(HANG[bone])
+        out, at, w = u32(d, r + 0x4C, 3)
+        if not (out and at and w):
+            return usual
+        mark, part = struct.unpack_from('<2H', d, self.b + out)
+        if mark < 0xFFFE or part not in self.where:
+            return usual
+        base, piece = self.where[part][1:]
+        at, w = self.b + at, self.b + w
+        for _ in range(d[r]):
+            points, verts = [], []
+            while struct.unpack_from('<f', d, at)[0] != 999:
+                points.append(struct.unpack_from('<3f', d, at))
+                verts.append(piece.pos[u32(d, w) // 32 + base])
+                while u32(d, w) & 1:
+                    w += 4
+                at, w = at + 16, w + 4
+            at += 16
+            if len(points) < 3:
+                continue
+            p, v = np.array(points), np.array(verts, float)
+            p, v = p - p.mean(0), v - v.mean(0)
+            a, size, b = np.linalg.svd(v.T @ p)
+            turn = a @ np.diag([1, 1, np.sign(np.linalg.det(a @ b))]) @ b
+            rest = -(TURN[bone].T @ turn)[:, 1]
+            # three points in a line have no direction; the frame has to be the one the game makes
+            if size[1] > 1e-3 * size[0] and np.abs(v - p @ (TURN[bone] @ along(rest)).T).max() < .006:
+                return rest
+        return usual
+
     def record(self, kind, o):
         d, r = self.d, self.b + o
         self.lists = lambda at, n: Swing.lists(self, at, n)
@@ -1174,8 +1238,8 @@ class Swing3(Swing):
                 return None
             bone, out = d[r + 1], None
             if bone in TURN:
-                hang = TURN[bone] @ np.array(HANG[bone])
-                q = along(hang).T @ TURN[bone] @ along(np.array(HANG[bone]))
+                rest = self.hang(r, bone)
+                q = along(TURN[bone] @ rest).T @ TURN[bone] @ along(rest)
                 self.lists = lambda at, n: self.offsets(at, n, q)
             out = bytearray(super().record(kind, o))
             if bone == 0xFF:
@@ -1275,6 +1339,9 @@ def load(xpr, cat, prefix):
     if xpr[:4] == b'HC2M':          # Dead or Alive 2 Hard*Core
         import doa2hc
         return doa2hc.load(xpr, cat)
+    if cat[:4] == b'DOA1':          # Dead or Alive 1 Ultimate
+        import doa1
+        return doa1.load(xpr, cat)
     xpr, cat = plain(xpr), plain(cat)
     if u32(cat, 0) == 0x20:
         m, c = Xpr(xpr), Cat(cat)
@@ -1289,16 +1356,15 @@ def load(xpr, cat, prefix):
 
 def outward(strips, pos, nrm):
     """the triangles of strips one by one, each with its front where the normals point (DOA3 does not care about that)"""
-    out = []
-    for i in range(len(strips) - 2):
-        t = strips[i:i + 3]
-        if 0xFFFF in t or len(set(t)) < 3:
-            continue
-        a, b, c = pos[t]
-        if (np.cross(b - a, c - a) @ nrm[t].sum(0)) < 0:
-            t = [t[1], t[0], t[2]]
-        out += t + [0xFFFF]
-    return out[:-1] or strips
+    if len(strips) < 3:
+        return strips
+    s = np.array(strips)
+    t = np.stack([s[:-2], s[1:-1], s[2:], np.full(len(s) - 2, 0xFFFF)], 1)
+    t = t[(t[:, :3] != 0xFFFF).all(1) & (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
+    a, b, c = (pos[t[:, k]] for k in range(3))
+    back = (np.cross(b - a, c - a) * nrm[t[:, :3]].sum(1)).sum(1) < 0
+    t[back, :2] = t[back, 1::-1]
+    return t.reshape(-1)[:-1].tolist() or strips
 
 
 def linings(m):
@@ -1434,7 +1500,7 @@ def antenna(c):
 
 def films(m):
     """The atom on the chest of Zack's alien costume moves: the old games change its picture, and keep the twelve of them on tiny
-    pieces inside the neck. Here they go into one sheet that the game steps through (tprwrite.py: Mesh.film)"""
+    pieces inside the neck. Here the pictures follow each other in the file, and doa4mods changes them (tprwrite.py: moving)"""
     for p in m.parts:
         n = 0
         while n < len(p.meshes):
@@ -1452,14 +1518,7 @@ def films(m):
                 continue
             for o, i in users:
                 q = o.meshes[i]
-                own = sorted({*q[0]} - {0xFFFF})        # points of its own, the pictures get other places on them
-                to = {0xFFFF: 0xFFFF, **{v: len(o.pos) + k for k, v in enumerate(own)}}
-                uv = o.uv[own]
-                uv = np.clip(uv - np.floor(uv.min(0) + 1e-3), 0, 1)
-                o.pos, o.nrm = np.concatenate([o.pos, o.pos[own]]), np.concatenate([o.nrm, o.nrm[own]])
-                w, h = m.textures[run[0]][1:3]
-                o.uv = np.concatenate([o.uv, (.5 + uv * (w - 1, h - 1)) / (w * W.FILM[0], h * W.FILM[1])])
-                o.meshes[i] = ([to[v] for v in q[0]], ('film', *run), *q[2:])
+                o.meshes[i] = (q[0], ('film', *run), *q[2:])
             del p.meshes[n:n + 12]
 
 
@@ -1467,6 +1526,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     """-> (.tpr, .cat). prefix: the fighter's name in DOA2 Ultimate ('kas'), char: DOA4's number of the fighter,
     only: 'body' without the head, 'head' without the rest (DOA4 keeps the hairstyles of a costume in files of their own)"""
     m, c, old = load(xpr, cat, prefix)
+    c.twins = {}                        # {loose piece of hair: its low detail copy}
     looks(m, c, prefix)
     linings(m)
     single(m, c)
@@ -1491,7 +1551,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
             i = next((k for k in range(len(m.textures)) if art(k) == REPAINT[crc]), i)
         if i not in number and i in films_of:           # the pictures of the atom, one after the other
             number[i] = len(images)
-            images.append((W.film([m.texture(t) for t in i[1:]]), i in see))
+            images.extend((m.texture(t), i in see) for t in i[1:])
         if i not in number and isinstance(i, tuple):        # a picture that only adds light: black where it is see-through
             p = m.texture(i[1])
             if isinstance(p, tuple):
@@ -1532,7 +1592,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
             if tier == W.SHADOW:            # DOA4 draws the shadows from one side only: with both, the body would shade itself
                 both, s = False, outward(s, np.concatenate(P), np.concatenate(N)) if isinstance(c, Cat3) else s
             meshes.append(W.Mesh(s, 0 if tier == W.SHADOW else texture('dark' if mirror else ('glow', t) if glow else t), thin or glow, both, colour, light, power,
-                                 texture(t) if mirror else None, ambient, glow, t in films_of))
+                                 texture(t) if mirror else None, ambient, glow, len(t) - 1 if t in films_of else 0))
         o = W.Obj(name, parent, tuple(joint - pos), np.concatenate(P), np.concatenate(N), np.concatenate(U), meshes, bones,
                   None if shares is None else np.concatenate(shares), slot, tier)
         if meshes:
@@ -1634,9 +1694,19 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
         for s, k in list(body.items()):
             if s < 17:
                 low[s] = [(again_as_low(q), on(s)) for q in [k] + [q for q in extra.get(s, ()) if q != k]]
+        if 1 in low:                    # the eyes do not move in there
+            low[1] += [(again_as_low(k), lambda p, s=s: fit(s, p) + at[s] - at[1]) for s, k in body.items() if s in (17, 21)]
         for (a, b), ks in pairs.items():
-            if a in low:
+            if (a, b) == (1, 0) and only and 0 in low:      # the neck belongs to the costume, not to its hairstyles
+                low[0] += [(again_as_low(k), lambda p, w=w: fit.between(1, 0, w, p) + at[1] - at[0]) for k, w in ks]
+            elif a in low:
                 low[a] += [(again_as_low(k), lambda p, a=a, b=b, w=w: fit.between(a, b, w, p)) for k, w in ks]
+        # braids, ponytails and bows: DOA4 draws a second copy of them with the low detail body
+        for k in sorted(Swing.hair(c)):
+            if k in where and where[k][0] == 'piece %d' % k:
+                q = again_as_low(k)
+                c.twins[k] = q
+                piece('low piece %d' % k, None, np.zeros(3), np.zeros(3), [(q, lambda p: p)], tier=W.LOW)
     for tier, tag in ((W.LOW, 'low '), (W.SHADOW, 'shadow ')):
         for s in ORDER:
             if s in low:
@@ -1645,7 +1715,7 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     materials = own_shine(objs, char)
     if only:
         above = {o.name: o.parent for o in objs}
-        hair = {'piece %d' % k for k in Swing.hair(c)}
+        hair = {tag + 'piece %d' % k for k in Swing.hair(c) for tag in ('', 'low ')}
 
         def on_head(n):
             while above.get(n):
@@ -1711,6 +1781,7 @@ def relight(objs, block):
         if kind == 1:
             w = u(r + 0x48, 5)
             first, i = struct.unpack_from('>2H', block, w[1])
+            i &= 0x7FF              # 0x1000: the low detail copy
             if first < 0xFFFE or not w[2] or not w[3]:
                 continue
             q, at, step = w[2], [], struct.unpack_from('>f', block, r + 4)[0]
@@ -1772,6 +1843,19 @@ def triangles(strip):
     return out
 
 
+def bust(frames):
+    """[at rest, down, up] as DOA4 wants them: the old games have up first. Hard*Core has only one, much larger: DOA4 gets it in
+    the size it has in DOA2 Ultimate, and the same the other way for down. Nothing moves further than in DOA4's own costumes"""
+    rest, a, b = frames[:3]
+    size = lambda d: np.linalg.norm(d, axis=1).max()
+    down, up = sorted((a - rest, b - rest), key=lambda d: d[:, 1].mean())
+    most = .035, .039
+    if min(size(down), size(up)) < 1e-4 < max(size(down), size(up)):
+        up = up if size(up) > size(down) else -down
+        down, most = -.9 * up, (.025, .028)
+    return [rest] + [rest + d * min(1, m / max(size(d), 1e-9)) for d, m in zip((down, up), most)]
+
+
 def moving(m, c, where, objs, fit):
     """the shapes of the hands, the face and the bust"""
     out, seen = [], set()
@@ -1793,7 +1877,7 @@ def moving(m, c, where, objs, fit):
             twin.setdefault(tuple(np.round(p.pos[v], 5)), j)
         nown = {v: j for j, v in enumerate(ns)} if hand else {}
         for v, q in enumerate(map(tuple, np.round(p.pos, 5))):
-            j, k = own.get(v, twin.get(q)), 0
+            j, k = own.get(v, None if getattr(p, 'alone', False) else twin.get(q)), 0
             if j is None:
                 continue
             if hand:
@@ -1803,6 +1887,8 @@ def moving(m, c, where, objs, fit):
             groups.setdefault((j, k), []).append(base + v)
         J, K = [k[0] for k in groups], [k[1] for k in groups]
         # a few normals of DOA2 Ultimate's hands point into the hand
+        if slot == 'bust':
+            frames = [(x, None) for x in bust([x for x, _ in frames])]
         turn = np.where((frames[0][1] * flip * p.nrm[ns]).sum(1) < 0, -1., 1.)[:, None] if hand else 1
         rest = p.pos[vs]
         by = fit({'chest': 0, 'head': 1}.get(name), rest) - rest

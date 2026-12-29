@@ -22,7 +22,7 @@ class Mesh:
     def __init__(self, strips, texture, see=False, both=False, colour=(1, 1, 1), shine=(.2, .2, .2), power=15, mirror=None, ambient=(1, 1, 1), glow=False, film=False):
         self.strips, self.texture, self.see, self.both, self.colour = strips, texture, see, both, colour
         self.shine, self.power, self.mirror, self.ambient = shine, power, mirror, ambient       # mirror: the picture it reflects
-        self.film = film            # its texture is a sheet of pictures, see film()
+        self.film = film            # how many pictures its texture animation has: they follow its texture in the file
         self.glow = glow            # it only adds light, like the glow of Zack's alien costume
 
 
@@ -132,29 +132,13 @@ def bounds(p):
     return struct.pack('>12f', *c, r, *c, 1, *((hi - lo) / 2), 0)
 
 
-FILM = 8, 4             # pictures beside and below each other in a sheet
-HOLD = 2                # frames of the game for each of them
+HOLD = 2                # frames of the game for each picture of a texture animation
 
 
-def film(pictures):
-    """One sheet out of pictures that follow each other. The game adds speed * (frame & mask) to the places on a texture: every
-    step goes one picture to the right and 1/32 of the sheet down, so each column starts a little lower than the one before"""
-    c, r = FILM
-    if all(isinstance(p, tuple) for p in pictures) and len({p[:3] for p in pictures}) == 1:
-        f, w, h, _ = pictures[0]
-        cells = [np.asarray(p[3]).reshape(h // 4, w // 4, -1) for p in pictures]
-    else:
-        f, cells = None, [p if not isinstance(p, tuple) else T.picture(*p) for p in pictures]
-        h, w = cells[0].shape[:2]
-    rows, cols = cells[0].shape[:2]
-    out = np.zeros((rows * r, cols * c, cells[0].shape[2]), cells[0].dtype)
-    for t in range(c * r):
-        x = t % c * cols
-        out[(np.arange(rows) + t * rows // c) % len(out), x:x + cols] = cells[t * len(cells) // (c * r)]
-    return out if f is None else (f, w * c, h * r, out.reshape(-1, out.shape[2]))
-
-
-SCROLL = struct.pack('>2fI', 1 / (FILM[0] * HOLD), 1 / (FILM[0] * FILM[1] * HOLD), FILM[0] * FILM[1] * HOLD - HOLD)
+def moving(count, hold=HOLD):
+    """The last word of a layer, which the game never uses: doa4mods shows the next pictures of the file one after the other
+    (fire.c: PictureStep). Without it the first one stays"""
+    return 0xF1 << 24 | count << 16 | hold << 8
 
 
 def model(objs, images):
@@ -173,8 +157,10 @@ def model(objs, images):
         images += [np.full((4, 4, 4), 255, np.uint8), ((T.DXT5, 4, 4, FLAT), True)]
     for image in images:
         image, see = image if isinstance(image, tuple) else (image, False)
+        swizzle = 0xD10
         if isinstance(image, tuple):
-            fmt, w, h, blocks = image
+            fmt, w, h, blocks = image[:4]
+            swizzle = image[4] if len(image) > 4 else swizzle       # how the channels lie: normal maps have their red in the alpha
         else:
             (h, w), fmt = image.shape[:2], T.DXT5 if see else T.DXT1
             blocks = T.encode(T.blocks(image), fmt)
@@ -184,7 +170,7 @@ def model(objs, images):
         d = np.zeros(max(int(cells.max()) + n, t.pitch // 4 * (((h + 3) // 4 + 31) & ~31) * n), np.uint8)
         d[cells[:, None] + np.arange(n)] = blocks.reshape(-1, 2)[:, ::-1].reshape(-1, n)
         tx.append(struct.pack('>10I', 0x30001, 0, 0xFFFF0000, 0xFFFF0000, 0x80000002 | t.pitch // 32 << 22,
-                              put(d.tobytes()) | 0x40 | fmt, (h - 1) << 13 | (w - 1), 0xD10, 0, 0x200))
+                              put(d.tobytes()) | 0x40 | fmt, (h - 1) << 13 | (w - 1), swizzle, 0, 0x200))
     for i, o in enumerate(objs):
         parts, recs, decls = [None] * len(o.meshes), [], []
         for b, (kind, size, ids) in enumerate(o.buffers()):
@@ -226,7 +212,7 @@ def model(objs, images):
                             struct.pack('>8I', *((1, 16) if ms.see and not glow else (0, 0)), not glow, 0, 0 if ms.both else 2, 0, 0, 0) +
                             struct.pack('>16f', *([1] * 3 if dark else ms.ambient), 0, *([1] * 3 if dark or glow else [.5 * c for c in ms.colour]), 0,
                                         *([1] * 3 if dark or glow else ms.shine), 0, 0 if dark or glow else ms.power, 0, 0, 0) + bump +
-                            b''.join(struct.pack('>3I4xI16xf8x12s4x', a, c, t, z, -1.5 if glow else -1.0 if env or smooth or not a and not dark else 0, SCROLL if ms.film and not a else b'') for a, c, t, z in layers))
+                            b''.join(struct.pack('>3I4xI16xf20xI', a, c, t, z, -1.5 if glow else -1.0 if env or smooth or not a and not dark else 0, moving(ms.film) if ms.film and not a and t != 0xFFFFFFFF else 0) for a, c, t, z in layers))
             at_vb = len(vb)
             for _ in range(3 if o.shapes else 1):       # the game writes the moving points of hands and faces into the copies
                 d = v.tobytes()
@@ -304,7 +290,7 @@ def shape_block(objs, shapes, char):
     """MPV / MPP: where the moving points are and where every shape puts them"""
     head = [0] * 16
     head[0:4] = 0x4D505600, 1, 0, char
-    head[8] = len(shapes)
+    head[8] = max(SLOTS[s.slot] for s in shapes) - 8       # the last place in use, not how many: the game skips every place after it
     body = b''
     for s in sorted(shapes, key=lambda s: SLOTS[s.slot]):
         head[SLOTS[s.slot]] = 0x40 + len(body)

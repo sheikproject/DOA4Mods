@@ -42,7 +42,7 @@ class Preview:
     def __init__(self, exe, xex=None, data=None):
         self.exe, self.xex, self.data = exe, xex, data
         self.proc = self.mem = None
-        self.seen = -1
+        self.seen, self.last = -1, None
         self.loads = 0
         self.asked = 0   # when the last model was asked for
         self.texs, self.px = 0, None   # textures sent, the memory they go through
@@ -66,7 +66,7 @@ class Preview:
             (['--data', str(self.data)] if self.data else []) + ['--serve', name]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        self.seen, self.loads, self.texs = -1, 0, 0
+        self.seen, self.loads, self.texs, self.last = -1, 0, 0, None
         return True
 
     def send(self, text):
@@ -78,19 +78,20 @@ class Preview:
         except OSError:
             pass
 
-    def load(self, tpr, cat='', tpr2='', cat2=''):
+    def load(self, tpr, cat='', tpr2='', cat2='', keep=False):
+        """keep: the same model after a change, so the view stays where it is"""
         if self.start():
             tpr, cat, tpr2, cat2 = (self.near(p) for p in (tpr, cat, tpr2, cat2))
             self.loads += 1
             self.asked = time.time()
-            self.send('load ' + '|'.join(str(x or '') for x in (tpr, cat, tpr2, cat2)))
+            self.send('load ' + '|'.join(str(x or '') for x in (tpr, cat, tpr2, cat2)) + '|keep' * keep)
 
-    def stage(self, tpr, dat='', number=-1):
+    def stage(self, tpr, dat='', number=-1, keep=False):
         """a whole stage; number: what the game's own stage of this number draws, -1: everything in the file"""
         if self.start():
             self.loads += 1
             self.asked = time.time()
-            self.send('stage %d|%s|%s' % (number, self.near(tpr), self.near(dat) or ''))
+            self.send('stage %d|%s|%s' % (number, self.near(tpr), self.near(dat) or '') + '|keep' * keep)
 
     def tex_ready(self):
         """the last texture was taken: the next one can go"""
@@ -148,7 +149,11 @@ class Preview:
             return None
         self.seen = n
         at = 0x200 + (n & 1) * MAX * MAX * 3
-        return Image.frombuffer('RGB', (w, h), self.mem[at:at + w * h * 3], 'raw', 'RGB', 0, 1)
+        d = self.mem[at:at + w * h * 3]
+        if self.last == (w, d):         # nothing moved
+            return None
+        self.last = w, d
+        return Image.frombuffer('RGB', (w, h), d, 'raw', 'RGB', 0, 1)
 
     def stop(self):
         if self.proc:

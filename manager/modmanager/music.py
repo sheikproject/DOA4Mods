@@ -14,6 +14,12 @@ SONG_TYPES = [('Songs', '*.adx *.xma *.wav *.ogg *.mp3 *.flac *.at3 *.hca *.dsp 
 
 
 class Music:
+    # what the game plays when nothing is chosen (its table at 821E4388; The Crash Club: the remixes, bgm_ -> rmx_)
+    OWN = dict(zack='bgm_zac', tina='bgm_tin', jannlee='bgm_jan', ein='bgm_ein', hayabusa='bgm_ryu', kasumi='bgm_kas', genfu='bgm_gen', helena='bgm_hel',
+               leon='bgm_leo', bass='bgm_bas', kokoro='bgm_hak', hayate='bgm_hyt', leifang='bgm_lei', ayane='bgm_aya', eliot='bgm_boy', lamariposa='bgm_lis',
+               alpha152='bgm_alp', tengu='bgm_tng', spartan458='bgm_spa', bradwong='bgm_bra', christie='bgm_cri', hitomi='bgm_kor', bayman='bgm_bay',
+               main_menu='bgm_select', demo='bgm_eat', training='bgm_sparring')
+
     def __init__(self, game=None, file=None):
         import doa4_music as dm     # numpy is loaded with the tab, not with the window
         self.dm = dm
@@ -52,6 +58,11 @@ class Music:
         tmp.replace(self.file)
 
     # -- the list
+    def default(self, key):
+        """the cue the game itself plays for a line of WHO PLAYS WHAT"""
+        own = self.OWN.get(key.replace('_remix', ''))
+        return 'rmx' + own[3:] if own and key.endswith('_remix') and own != 'bgm_spa' else own
+
     def cues(self):
         own = list(self.xsb.cues) if self.xsb else []
         return own + sorted(c for c in self.conf['songs'] if c not in own)
@@ -73,6 +84,15 @@ class Music:
     def choices(self):
         """[(cue in the bank, its name)] for a fighter, by name"""
         return sorted(((self.key(c), self.name(c)) for c in self.cues() if not self.hidden(c)), key=lambda x: x[1].lower())
+
+    def title(self, cue):
+        """the name of a song, also when the player hid it from the list (its name is then just a line)"""
+        n = self.name(cue)
+        return self.dm.GAME_TITLES.get(cue, cue) if n.strip('- ') == '' else n
+
+    def cue(self, value):
+        """the song a [bgm] line means"""
+        return next((c for c in self.cues() if self.key(c) == value), value)
 
     def label(self, value):
         """what a [bgm] line's cue is called"""
@@ -149,6 +169,31 @@ class Music:
         self.dm.write_names(str(folder), self.conf['names'], set(self.conf['hidden']))
 
     # -- slow work (not in the window's thread)
+    def sample(self, cue):
+        """a .wav of the first two minutes of a song, the player's own or one of the game"""
+        s = self.song(cue)
+        os.environ['XMA2ENCODE'] = self.conf.get('xma2encode') or ''
+        if s:
+            rate, pcm, _ = self.dm.decode(s['path'])
+        elif not self.xsb or not self.conf.get('xwb') or not Path(self.conf['xwb']).is_file():
+            raise ValueError("bgm_stream.xsb and bgm_stream.xwb of the original game are missing: press FILES")
+        elif not self.dm.find_xma2encode():
+            raise ValueError("the game's own songs need the program xma2encode.exe: press FILES")
+        else:
+            rate, pcm = self.dm.game_song(self.xsb, self.conf['xwb'], cue, 120)
+        return self.wav('doa4_music_song.wav', rate, pcm[:rate * 120])
+
+    @staticmethod
+    def wav(name, rate, pcm):
+        path = os.path.join(tempfile.gettempdir(), name)
+        Music.play(None)        # a file that plays cannot be written again
+        with wave.open(path, 'wb') as w:
+            w.setnchannels(pcm.shape[1])
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm.astype('<i2').tobytes())
+        return path
+
     def seam(self, cue):
         """a .wav of the 6 s before the loop's end and the 6 s after its start"""
         import numpy as np
@@ -157,13 +202,7 @@ class Music:
         rate, pcm, found = self.dm.decode(s['path'])
         a, b = s.get('loop') or found or (0, len(pcm))
         clip = np.concatenate([pcm[max(a, b - 6 * rate):b], pcm[a:min(b, a + 6 * rate)]])
-        path = os.path.join(tempfile.gettempdir(), 'doa4_music_seam.wav')
-        with wave.open(path, 'wb') as w:
-            w.setnchannels(pcm.shape[1])
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            w.writeframes(clip.astype('<i2').tobytes())
-        return path
+        return self.wav('doa4_music_seam.wav', rate, clip)
 
     @staticmethod
     def play(path):

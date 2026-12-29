@@ -163,8 +163,17 @@ class Skin:
         return self.memo[key]
 
     # -- text
+    LIKE = {'\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2018': "'", '\u2013': '-', '\u2014': '-', '\u2212': '-', '\u2022': '-'}      # signs the font does not have
+
     def _glyph(self, ch, size):
+        ch = self.LIKE.get(ch, ch)
         key = (ch, size)
+        if key not in self.glyphs and ch == '"':        # the font has none: two of the other
+            one, gap = self._glyph("'", size), max(1, round(size / 16))
+            m = Image.new('L', (one.width * 2 + gap, one.height))
+            m.paste(one, (0, 0))
+            m.paste(one, (one.width + gap, 0))
+            self.glyphs[key] = m
         if key not in self.glyphs:
             at = CELLS.get(ord(ch)) or (CELLS.get(0x2019) if ch == "'" else None) or CELLS.get(0x3F)
             page, cell = at >> 10, at & 1023
@@ -299,8 +308,7 @@ class Skin:
     @staticmethod
     def dark(im, box, alpha=.62, color=(6, 12, 14), edge=(70, 92, 98)):
         x0, y0, x1, y1 = [int(v) for v in box]
-        part = im.crop((x0, y0, x1, y1))
-        im.paste(Image.blend(part, Image.new('RGB', part.size, color), alpha), (x0, y0))
+        im.paste(im.crop((x0, y0, x1, y1)).point([int(v + (c - v) * alpha) for c in color for v in range(256)]), (x0, y0))
         if edge:
             ImageDraw.Draw(im).rectangle((x0, y0, x1 - 1, y1 - 1), outline=edge)
 

@@ -2,6 +2,7 @@
 sprites; every redraw also lists the places that can be clicked."""
 import ctypes
 import json
+import math
 import os
 import queue
 import subprocess
@@ -15,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 import afs
@@ -31,11 +33,14 @@ from music_tab import MusicTab
 from old_games import OldGames
 from preview import Preview
 from skin import H, W, GameFiles, Skin, dim
+from model_tab import ModelTab
 from tex_tab import TEX_VIEW, TexTab
 
 HERE = Path(__file__).resolve().parent
-TABS = ('COSTUMES', 'ALPHA EDITOR', 'SPECULAR EDITOR', 'TEXTURES', 'STAGES', 'MUSIC', 'GAMEBANANA', 'OPTIONS')
-COSTUMES, ALPHA, SPECULAR, TEXTURES, STAGES, MUSIC, BANANA, OPTIONS = range(8)
+COSTUMES, ALPHA, SPECULAR, TEXTURES, STAGES, MUSIC, BANANA, OPTIONS, EFFECTS = range(9)
+MODEL = SPECULAR, TEXTURES, EFFECTS         # the pages of the model editor
+TABS = ('COSTUMES', 'ALPHA EDITOR', 'MODEL EDITOR', 'STAGES', 'MUSIC', 'GAMEBANANA', 'OPTIONS')
+BAR = COSTUMES, ALPHA, SPECULAR, STAGES, MUSIC, BANANA, OPTIONS
 WHITE, DIM, YELLOW, BLUE, GREEN, RED = (240, 244, 244), (150, 164, 168), (255, 214, 90), (130, 190, 255), (124, 252, 124), (255, 112, 112)
 TOP, BOTTOM = 132, 596
 BIG_VIEW = (40, TOP, 780, BOTTOM)
@@ -43,12 +48,13 @@ SMALL_VIEW = (800, TOP, 1240, 424)
 
 # the parts of the costume list: (which costumes, button, tip)
 GAMES = [('', 'ALL', 'Every costume'), ('4', 'DOA4', 'The costumes that DOA4 has itself'),
+         ('1', 'DOA1U', 'The costumes you imported from Dead or Alive 1 Ultimate'),
          ('hc', 'DOA2HC', 'The costumes you imported from Dead or Alive 2 Hard*Core'),
          ('2', 'DOA2U', 'The costumes you imported from Dead or Alive 2 Ultimate'), ('3', 'DOA3', 'The costumes you imported from Dead or Alive 3'),
          ('mod', 'MODS', 'Costumes and recolors made by players')]
 
 
-class App(TexTab, MusicTab, OldGames):
+class App(ModelTab, TexTab, MusicTab, OldGames):
     TEX = TEXTURES
 
     def __init__(self, root, settings_file, mods=None, game=None, exe=None):
@@ -67,7 +73,7 @@ class App(TexTab, MusicTab, OldGames):
         self.canvas = tk.Canvas(root, bg='black', highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.scale, self.off = 1.0, (0, 0)
-        self.item = self.canvas.create_image(0, 0, anchor='nw')
+        self.tiles, self.tiled = [], None        # the window's picture in pieces, and what they show
         self.view_item = self.canvas.create_image(0, 0, anchor='nw', state='hidden')
         self.hits, self.hover, self.drag, self.mouse = [], None, None, (0, 0)
         self.dirty, self.closed = True, False
@@ -77,11 +83,13 @@ class App(TexTab, MusicTab, OldGames):
         self.col = 1                       # costumes tab: 0 the fighters, 1 the list
         self.game_tab = 0                  # ... and whose costumes the list has (GAMES)
         self.scroll = {}
-        self.row = {t: 0 for t in range(8)}
+        self.row = {t: 0 for t in range(9)}
         self.look_edit, self.mat_edit = {}, {}
         self.part_i, self.hair_i = 0, 0
         self.stage_sel, self.st_page, self.st_game = None, 0, G.SELECTABLE[0]    # stages tab: 0 yours, 1 the game's
         self.model, self.sent, self.view_img, self.last_view = None, None, None, None
+        self.view_kept = False
+        self.view_of = None     # whose model the preview shows: it keeps its view until that is another one
         self.work, self.results = queue.Queue(), queue.Queue()
         self.gb = dict(mods=None, error=None, sel=0, info={}, pics={}, busy=None, wanted=set())
         self.problems, self.lib = [], None
@@ -95,6 +103,7 @@ class App(TexTab, MusicTab, OldGames):
         self.quiet = bool(os.environ.get('DOA4MM_QUIET'))
         self.preview = Preview(self.find_exe())
         self.tx_init()
+        self.me_init()
         threading.Thread(target=self.worker, daemon=True).start()
         for ev, fn in (('<Configure>', lambda e: self.resized()), ('<Motion>', self.on_move), ('<Button-1>', self.on_down),
                        ('<B1-Motion>', self.on_drag), ('<ButtonRelease-1>', self.on_up), ('<Button-3>', self.on_down3),
@@ -125,7 +134,7 @@ class App(TexTab, MusicTab, OldGames):
             folder = folder / 'DOA4Mods'   # the game folder was chosen
         self.lib = M.Library(folder, self.files)
         self.conf['mods'] = str(folder)
-        self.look_edit, self.mat_edit, self.cur, self.stage_sel = {}, {}, None, None
+        self.look_edit, self.mat_edit, self.me_all, self.cur, self.stage_sel = {}, {}, {}, None, None
         if not self.lib.exists:
             r = self.do(lambda: newini.generate(self.lib))
             if r:
@@ -193,7 +202,7 @@ class App(TexTab, MusicTab, OldGames):
             pass
 
     def close(self):
-        n = sum(1 for k in set(self.look_edit) | set(self.mat_edit) if self.unsaved(k))
+        n = sum(1 for k in set(self.look_edit) | set(self.mat_edit) | self.me_keys() if self.unsaved(k))
         if n and not messagebox.askokcancel('DOA4 Mod Manager', 'You changed %d costume(s) and did not save. Close anyway and lose the changes?' % n):
             return
         self.closed = True
@@ -230,6 +239,7 @@ class App(TexTab, MusicTab, OldGames):
                 self.toast, self.dirty = None, True
             self.pad()
             self.link_tick()
+            self.hold()
             if self.dirty:
                 self.dirty = self.field_dirty = False
                 self.redraw()
@@ -238,6 +248,7 @@ class App(TexTab, MusicTab, OldGames):
                 self.redraw_field()
             if self.old and not self.modal:
                 self.old_end()
+            self.me_tick()
             self.show_view()
             self.tx_tick()
         except Exception:
@@ -296,7 +307,7 @@ class App(TexTab, MusicTab, OldGames):
         """[(kind, ...)] of the list: ('head', text) or ('row', key, section)"""
         game, out = GAMES[self.game_tab][0], []
         cs = [s for s in self.lib.costumes() if self.char is None or s.get('char') == str(self.char)]
-        for g, name in (('hc', 'DOA2 HARDCORE'), ('2', 'DOA2 ULTIMATE'), ('3', 'DOA3')):
+        for g, name in (('1', 'DOA1 ULTIMATE'), ('hc', 'DOA2 HARDCORE'), ('2', 'DOA2 ULTIMATE'), ('3', 'DOA3')):
             old = [s for s in cs if self.lib.game_of(s) == g]
             if game == g or not game and old:
                 out += [('head', name, len(old))] + [('row', ('sec', s.name), s) for s in old]
@@ -320,7 +331,7 @@ class App(TexTab, MusicTab, OldGames):
         return [r[1] for r in self.costume_rows() if r[0] == 'row']
 
     def ensure_cur(self):
-        if self.tab in (SPECULAR, TEXTURES) and self.cur_stage():
+        if self.tab in MODEL and self.cur_stage():
             return
         keys = self.keys_shown()
         if self.cur not in keys:
@@ -357,7 +368,7 @@ class App(TexTab, MusicTab, OldGames):
             return
         if self.modal and self.modal['kind'] == 'heads':
             s = self.with_head(s, self.modal['shown'])
-        f = self.lib.files(s, 0 if self.modal else self.hair_i)
+        f = self.lib.files(s, 0 if self.modal and self.modal['kind'] == 'heads' else self.hair_i)     # that window shows one head by itself
         if self.lib.is_stage(s):
             return self.load_stage(s, f)
         paths = [str(f[k][0]) if k in f and f[k][0] else '' for k in ('tpr', 'cat', 'tpr2', 'cat2')]
@@ -375,9 +386,20 @@ class App(TexTab, MusicTab, OldGames):
                         mats.append(((p, o, m), v))
                 except (ValueError, OSError, IndexError, shine.struct.error):
                     pass
-        self.model = dict(paths=paths, char=s.get('char'), mats=mats, base=dict(mats))
+        self.model = dict(paths=paths, char=s.get('char'), mats=mats, base=dict(mats), hidden=self.hidden_parts(paths))
         self.part_i = min(self.part_i, max(0, len(mats) - 1))
         self.sent = None
+
+    @staticmethod
+    def hidden_parts(paths):
+        """{(body 0 or head 1, object): where it is seen instead of on the model}"""
+        out = {}
+        for p in (0, 1):
+            try:
+                out.update({(p, o): v for o, v in M.hidden_objects(paths[2 * p + 1]).items()} if paths[2 * p + 1] else {})
+            except OSError:
+                pass
+        return out
 
     def load_stage(self, s, f):
         paths = [str(f['tpr'][0] or ''), '', '', '']
@@ -409,7 +431,7 @@ class App(TexTab, MusicTab, OldGames):
         s = self.section(key)
         if not s:
             return False
-        return (key in self.look_edit and M.Library.look_text(*self.look_edit[key]) != M.Library.look_text(*self.lib.look(s))) or \
+        return any(w['ops'] for q, w in self.me_all.items() if q[0] == key) or (key in self.look_edit and M.Library.look_text(*self.look_edit[key]) != M.Library.look_text(*self.lib.look(s))) or \
             (key in self.mat_edit and M.Library.material_lines(self.mat_edit[key]) != M.Library.material_lines(self.lib.materials(s)))
 
     def view_box(self):
@@ -425,7 +447,7 @@ class App(TexTab, MusicTab, OldGames):
             return SMALL_VIEW
         if (self.modal and self.modal['kind'] != 'heads') or not self.cur or not self.lib:
             return None   # (the head list leaves it free: it shows the head under the cursor)
-        return SMALL_VIEW if self.tab == COSTUMES else BIG_VIEW if self.tab in (ALPHA, SPECULAR) else TEX_VIEW if self.tab == TEXTURES else None
+        return SMALL_VIEW if self.tab == COSTUMES else BIG_VIEW if self.tab in (ALPHA, SPECULAR, EFFECTS) else TEX_VIEW if self.tab == TEXTURES else None
 
     def show_view(self):
         """the preview: what to show goes to the viewer, its newest frame onto the window"""
@@ -436,7 +458,10 @@ class App(TexTab, MusicTab, OldGames):
                 self.canvas.itemconfigure(self.view_item, state='hidden')
                 self.preview.send('pause 1')
             return
-        self.load_model()
+        now = self.cur, self.hair_i, self.tab, id(self.model), self.modal and (self.modal['kind'], self.modal.get('shown'))
+        if not self.model or self.dirty or now != self.looked[0] or time.time() > self.looked[1] or now[4]:     # looking at the files takes time: not for every frame
+            self.load_model()
+            self.looked = (*now[:3], id(self.model), now[4]), time.time() + .5
         if not self.model or not self.model['paths'][0]:
             self.canvas.itemconfigure(self.view_item, state='hidden')
             return
@@ -444,7 +469,8 @@ class App(TexTab, MusicTab, OldGames):
         old = bool(self.modal and self.modal['kind'] == 'old')
         look = None if old else self.look_of() if self.tab == ALPHA or (self.tab == COSTUMES and self.lib.is_alpha(s)) else None
         mats = {} if old else self.mats_of()
-        want = (tuple(self.model['paths']), str(look), str(sorted(mats.items())))
+        w = None if old else self.me_on()
+        want = (tuple(self.model['paths'] if old else self.me_shown()), str(look), str(sorted((w['looks'] if w else mats).items())))
         x, y = self.off[0] + (box[0] + 2) * self.scale, self.off[1] + (box[1] + 2) * self.scale
         w, h = int((box[2] - box[0] - 4) * self.scale), int((box[3] - box[1] - 4) * self.scale)
         k = min(1.0, 1024 / max(w, h, 1))
@@ -464,20 +490,28 @@ class App(TexTab, MusicTab, OldGames):
         if self.sent != (want, size):
             if self.sent is None or fresh:
                 if self.model.get('loaded') != want[0] or self.preview.loads == 0:
-                    stage = self.model.get('stage')
+                    stage, key = self.model.get('stage'), None if old else self.cur
+                    keep = key is not None and key == self.view_of and self.preview.loads > 0
+                    self.view_of, self.view_kept = key, keep
                     if stage:
-                        self.preview.stage(want[0][0], self.model['dat'], self.model['number'])
+                        self.preview.stage(want[0][0], self.model['dat'], self.model['number'], keep)
                     else:
-                        self.preview.load(*self.model['paths'])
+                        self.preview.load(*want[0], keep=keep)
                     c = self.model['char'] or ''
                     self.preview.send('lights ' + ' '.join('%g' % x for x in LIGHTS[int(c) if c.isdigit() and int(c) < len(LIGHTS) else 5]))
                     self.model['loaded'] = want[0]
                     self.tx_resend()
                     for (p, o, m), v in () if stage else self.model['mats']:
-                        self.preview.send('color %d %d %d %s' % (p, o, m, ' '.join('%g' % x for x in v[4:12])))
+                        self.shown_colors[(p, o, m)] = None
                 self.preview.send('size %d %d' % size)
             for (p, o, m), v in self.model['mats']:
                 now = mats.get((p, o, m), v[:4])
+                if not old and not self.model.get('stage'):
+                    v = self.me_values((p, o, m), v)
+                    now = list(v[:4])
+                    if self.shown_colors.get((p, o, m)) != v[4:12]:
+                        self.preview.send('color %d %d %d %s' % (p, o, m, ' '.join('%g' % x for x in v[4:12])))
+                        self.shown_colors[(p, o, m)] = v[4:12]
                 if fresh and self.model.get('stage') and (p, o, m) not in mats:
                     self.shown_mats[(p, o, m)] = list(now[:4])      # a stage's own values are in its file
                 elif fresh or self.shown_mats.get((p, o, m)) != now:
@@ -489,7 +523,9 @@ class App(TexTab, MusicTab, OldGames):
         st = self.view_state_now = self.preview.state()
         if st != getattr(self, 'view_state', None):
             self.view_state, self.dirty = st, True
-        f = self.preview.frame()
+        if hidden:
+            self.preview.last = None        # the same picture counts too
+        f, start = self.preview.frame() if time.time() > self.view_next else None, time.time()
         if f and st == 'shown':
             has = self.preview.has()
             if has != self.view_has:
@@ -499,16 +535,23 @@ class App(TexTab, MusicTab, OldGames):
                 self.last_view = f
                 if f.size != (w, h):
                     f = f.resize((w, h), Image.BILINEAR)
-                img = ImageTk.PhotoImage(f)
-                self.canvas.itemconfigure(self.view_item, image=img)
-                self.view_img = img
-                self.canvas.coords(self.view_item, x, y)
-                self.canvas.itemconfigure(self.view_item, state='normal')
-        elif st != 'shown' and not hidden:
+                if self.view_img and (self.view_img.width(), self.view_img.height()) == (w, h):
+                    self.view_img.paste(f)
+                else:
+                    self.view_img = ImageTk.PhotoImage(f)
+                    self.canvas.itemconfigure(self.view_item, image=self.view_img)
+                if hidden or self.view_at != (x, y):
+                    self.view_at = x, y
+                    self.canvas.coords(self.view_item, x, y)
+                    self.canvas.itemconfigure(self.view_item, state='normal')
+            if f:
+                self.view_next = time.time() + 1.2 * (time.time() - start)     # the rest of the window needs its time too
+        elif st != 'shown' and not hidden and not (st == 'loading' and self.view_kept):      # after a change the last picture stays until the new one is there
             self.canvas.itemconfigure(self.view_item, state='hidden')
             self.preview.send('pause 0')
 
-    shown_mats = {}
+    view_at, view_next, looked = None, 0, (None, 0)
+    shown_mats, shown_colors = {}, {}
     anim, taunt, view_has = True, False, (False, False)
 
     def play(self, what):
@@ -549,9 +592,11 @@ class App(TexTab, MusicTab, OldGames):
         self.tip = ''
         self.draw_frame(im)
         if self.lib:
-            (self.draw_costumes, self.draw_alpha, self.draw_specular, self.draw_textures, self.draw_stages, self.draw_music, self.draw_banana, self.draw_options)[self.tab](im)
+            (self.draw_costumes, self.draw_alpha, self.draw_specular, self.draw_textures, self.draw_stages, self.draw_music, self.draw_banana, self.draw_options, self.draw_effects)[self.tab](im)
+            if self.tab in MODEL:
+                self.me_pages(im, MODEL.index(self.tab))
         if self.modal:
-            box = {COSTUMES: SMALL_VIEW, ALPHA: BIG_VIEW, SPECULAR: BIG_VIEW, TEXTURES: TEX_VIEW}.get(self.tab)
+            box = {COSTUMES: SMALL_VIEW, ALPHA: BIG_VIEW, SPECULAR: BIG_VIEW, EFFECTS: BIG_VIEW, TEXTURES: TEX_VIEW}.get(self.tab)
             if box and self.last_view and self.cur and self.modal['kind'] != 'old':
                 box = self.over_buttons(box)
                 im.paste(self.last_view.resize((box[2] - box[0] - 4, box[3] - box[1] - 4)), (box[0] + 2, box[1] + 2))
@@ -568,13 +613,47 @@ class App(TexTab, MusicTab, OldGames):
 
     def redraw(self):
         im = self.whole = self.picture()
-        if self.scale != 1.0:
-            im = im.resize((max(1, round(W * self.scale)), max(1, round(H * self.scale))), Image.LANCZOS if self.scale < 1 else Image.BICUBIC)
-        self.image = ImageTk.PhotoImage(im)
-        self.canvas.itemconfigure(self.item, image=self.image)
-        self.canvas.coords(self.item, *self.off)
+        self.put_tiles(im)
         if self.field_item:
             self.canvas.itemconfigure(self.field_item, state='hidden')
+
+    def put_tiles(self, im):
+        """the picture onto the window. Only the pieces that changed: a whole window takes too long"""
+        k = self.scale
+        w, h = max(1, round(W * k)), max(1, round(H * k))
+        at = w, h, self.off
+        px = np.frombuffer(im.tobytes(), np.uint64).reshape(H, W * 3 // 8)      # eight bytes at a time
+        if self.tiled and self.tiled[0] == at:
+            new = px != self.tiled[1]
+            if not new.any():
+                return
+        else:
+            new = None
+            if not self.tiled or self.tiled[0][:2] != at[:2]:
+                for t in self.tiles:
+                    self.canvas.delete(t[0])
+                xs, ys = ([round(n * i / 8) for i in range(9)] for n in (w, h))
+                self.tiles = [[None, None, (x0, y0, x1, y1)] for y0, y1 in zip(ys, ys[1:]) for x0, x1 in zip(xs, xs[1:]) if x1 > x0 and y1 > y0]
+        more = 0 if k == 1 else math.ceil(max(3, 2 * k)) + 1        # what the scaling of a piece reads around it
+        for t in self.tiles:
+            x0, y0, x1, y1 = t[2]
+            a0, b0, a1, b1 = max(0, x0 - more), max(0, y0 - more), min(w, x1 + more), min(h, y1 + more)
+            box = a0 * W / w, b0 * H / h, a1 * W / w, b1 * H / h
+            if new is not None and not new[int(box[1]):math.ceil(box[3]), int(box[0]) * 3 // 8:math.ceil(box[2] * 3 / 8)].any():
+                continue
+            if k == 1:
+                part = im.crop(t[2])
+            else:
+                part = im.resize((a1 - a0, b1 - b0), Image.LANCZOS if k < 1 else Image.BICUBIC, box).crop((x0 - a0, y0 - b0, x1 - a0, y1 - b0))
+            if t[1] is None:
+                t[1] = ImageTk.PhotoImage(part)
+                t[0] = self.canvas.create_image(0, 0, anchor='nw', image=t[1])
+                self.canvas.tag_lower(t[0])
+            else:
+                t[1].paste(part)
+            if new is None:
+                self.canvas.coords(t[0], self.off[0] + x0, self.off[1] + y0)
+        self.tiled = at, px
 
     whole, field_item, field_dirty = None, None, False
 
@@ -600,7 +679,7 @@ class App(TexTab, MusicTab, OldGames):
 
     def draw_frame(self, im):
         s = self.skin
-        s.put(im, s.chrome(TABS[self.tab], 'big', 28), 40, 28)
+        s.put(im, s.chrome(TABS[self.bar()], 'big', 28), 40, 28)
         t = s.chrome('DOA MOD MANAGER', 'big', 24)
         s.put(im, t, 1240 - t.width, 30)
         # the tabs
@@ -610,11 +689,11 @@ class App(TexTab, MusicTab, OldGames):
         gap = (1104 - sum(s.chrome(t, 'small', size).width for t in TABS)) // len(TABS)
         for i, name in enumerate(TABS):
             hot = self.hover == ('tab', i)
-            lab = s.chrome(name, 'small', size, None if i == self.tab else (.85, .9, .95) if hot else (.5, .54, .56))
-            if i == self.tab:
+            lab = s.chrome(name, 'small', size, None if i == self.bar() else (.85, .9, .95) if hot else (.5, .54, .56))
+            if i == self.bar():
                 s.glow(im, (x - 8, 97, x + lab.width + 22, 125))
             s.put(im, lab, x, 111 - size // 2)
-            self.hit((x - 6, 94, x + lab.width + 6, 126), lambda i=i: self.go(i), '', ('tab', i))
+            self.hit((x - 6, 94, x + lab.width + 6, 126), lambda i=i: self.go_bar(i), '', ('tab', i))
             x += lab.width + gap
         # the footer
         s.put(im, s.base.image(29).crop((0, 0, 384, 46)), 60, 668, .85)
@@ -648,10 +727,10 @@ class App(TexTab, MusicTab, OldGames):
         return {COSTUMES: [('Enter', 'Options', 'A'), ('Space', 'On / off', 'X'), ('T', 'Select', 'tick'), ('Ins', 'Add files', 'Y'), ('Del', 'Remove', 'Del'), ('P', 'Next game', 'page')],
                 ALPHA: [('Enter', 'Select', 'A'), ('F', 'Face / body', 'X'), ('C', 'Choose costume', 'Y')],
                 SPECULAR: [('Enter', 'Select', 'A'), ('F', 'Show part', 'X'), ('C', 'Choose stage' if self.cur_stage() else 'Choose costume', 'Y')],
+                EFFECTS: [('Enter', 'Select', 'A'), ('F', 'Face / body', 'X'), ('Ctrl+Z', 'Undo', 'undo'), ('C', 'Choose costume', 'Y')],
                 TEXTURES: [('Up / Down', 'Texture', 'Down'), ('F', 'Show on model', 'X'), ('Ctrl+Z', 'Undo', 'undo'), ('C', 'Choose stage' if self.cur_stage() else 'Choose costume', 'Y')],
                 STAGES: [('Enter', 'Options', 'A')] + ([] if self.st_page else [('Space', 'On / off', 'X'), ('Ins', 'Import', 'Y'), ('Del', 'Remove', 'Del')]) + [('P', 'Original stages' if not self.st_page else 'My stages', 'page')],
-                MUSIC: [('Enter', 'Choose song' if self.mu_page else 'Options', 'A')] + ([] if self.mu_page else [
-                    ('Space', 'Play loop', 'X'), ('Insert', 'Add song', 'Y')]) + [('Left / Right', 'Page', 'Right' if not self.mu_page else 'Left')],
+                MUSIC: [('Enter', 'Choose song' if self.mu_page else 'Options', 'A')] + [('Space', 'Listen', 'X')] + ([] if self.mu_page else [('Insert', 'Add song', 'Y')]) + [('Left / Right', 'Page', 'Right' if not self.mu_page else 'Left')],
                 BANANA: [('Enter', 'Install', 'A'), ('O', 'Open page', 'X'), ('F5', 'Refresh', 'Y')],
                 OPTIONS: [('Enter', 'Change', 'A'), ('Ctrl+Z', 'Undo', 'X')]}[self.tab]
 
@@ -747,8 +826,8 @@ class App(TexTab, MusicTab, OldGames):
         self.panel(im, box)
         x = 338
         for k, (_, label, tip) in enumerate(GAMES):
-            x, at = x + 31 + 10 * len(label), x
-            self.btn(im, (at, TOP + 8, x - 4, TOP + 34), label, lambda k=k: self.next_game(k), tip, on=k == self.game_tab, size=15)
+            x, at = x + 23 + 9 * len(label), x
+            self.btn(im, (at, TOP + 8, x - 4, TOP + 34), label, lambda k=k: self.next_game(k), tip, on=k == self.game_tab, size=14)
         rows = self.costume_rows()
         sel = next((i for i, r in enumerate(rows) if r[0] == 'row' and r[1] == self.cur), None)
 
@@ -791,7 +870,8 @@ class App(TexTab, MusicTab, OldGames):
             s.text(im, b[2] - 12, b[1] + 6, tag, 15, RED if off else BLUE, 'r')
         self.rows_view(im, 'list', (box[0] + 4, box[1] + 40, box[2] - 4, box[3] - 44), len(rows), 29, sel, draw)
         if len(rows) < 2:
-            t = {'2': 'No costumes from DOA2 Ultimate yet. Click IMPORT... to add some.',
+            t = {'1': 'No costumes from DOA1 Ultimate yet. Click IMPORT... to add some.',
+                 '2': 'No costumes from DOA2 Ultimate yet. Click IMPORT... to add some.',
                  '3': 'No costumes from DOA3 yet. Click IMPORT... to add some.',
                  'hc': 'No costumes from DOA2 Hard*Core yet. Click IMPORT... to add some.'}.get(GAMES[self.game_tab][0], '')
             for k, line in enumerate(s.wrap(t, 17, box[2] - box[0] - 48, 3)):
@@ -799,7 +879,7 @@ class App(TexTab, MusicTab, OldGames):
         self.btn(im, (box[0] + 12, box[3] - 36, box[0] + 152, box[3] - 8), 'ADD FILES...', self.add_files,
                  'Add a costume from this PC: its .tpr and .cat files, or a .zip / .7z / .rar with them inside')
         self.btn(im, (box[0] + 312, box[3] - 36, box[0] + 452, box[3] - 8), 'IMPORT...', self.old_menu,
-                 'Add costumes from DOA2 Ultimate, DOA3 or DOA2 Hard*Core')
+                 'Add costumes from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core')
         self.btn(im, (box[0] + 162, box[3] - 36, box[0] + 302, box[3] - 8), 'GET MODS', lambda: self.go(BANANA), 'Find and download costumes from GameBanana')
         # the chosen costume
         self.draw_view(im, SMALL_VIEW)
@@ -854,8 +934,7 @@ class App(TexTab, MusicTab, OldGames):
                 ('Heads', self.choose_heads, 'Choose which heads and hairstyles this costume can use, or add your own', real and int(c.get('char', -1)) in G.HAIR),
                 ('Fighter', self.ask_fighter, 'Give this costume to another fighter' if real else 'Add this costume to another fighter. The original stays where it is', True),
                 ('Alpha', lambda: self.go(ALPHA), 'Make this costume look see-through and glowing, like Alpha-152', True),
-                ('Specular', lambda: self.go(SPECULAR), 'Change how shiny each part of this costume is, and the color of the shine', True),
-                ('Textures', lambda: self.go(TEXTURES), 'Recolor or paint the textures of this costume and its heads', True),
+                ('Model', lambda: self.go(self.me_page), 'Change its colors, specular, textures, animations and taunt effects', True),
                 ('View %d/%d' % (self.hair_i + 1, n) if n > 1 else 'View', self.next_hair, 'Show the next head in the preview', n > 1),
                 ('Replace', self.ask_replace, 'Swap the body or the head for another model, such as one you made in Blender', True),
                 ('Export', self.export_costume, 'Copy the model files to a folder, so you can open them in Blender: body, head or both', True),
@@ -979,6 +1058,7 @@ class App(TexTab, MusicTab, OldGames):
                     for d in (self.look_edit, self.mat_edit):
                         if ('sec', c.name) in d:
                             d[('sec', new)] = d.pop(('sec', c.name))
+                    self.me_all = {(('sec', new) if k[0] == ('sec', c.name) else k[0], k[1]): dict(w, key=('sec', new) if k[0] == ('sec', c.name) else k[0]) for k, w in self.me_all.items()}
                     self.cur = ('sec', new)
         self.ask_text('RENAME', 'Type the new name. Use letters, numbers, _ and - only', c.name, ok)
 
@@ -1089,8 +1169,28 @@ class App(TexTab, MusicTab, OldGames):
     def next_hair(self):
         n = len(self.lib.hair_items(self.section()))
         if n > 1:
-            self.hair_i = (self.hair_i + 1) % n
-            self.dirty = True
+            self.set_hair((self.hair_i + 1) % n)
+
+    def set_hair(self, i):
+        """another head of the costume on show. The model editor's changes belong to the body with the head they were made on"""
+        if i != self.hair_i and self.me_changed():
+            return self.say('Save or undo your changes first, then choose another head', YELLOW, 8)
+        self.hair_i, self.dirty = i, True
+
+    def head_menu(self):
+        """the model editor: which head of the costume is on show"""
+        items = [(('Now: ' if i == self.hair_i else '') + self.head_label(a if a == b else '%s/%s' % (a, b)), lambda i=i: self.set_hair(i))
+                 for i, (a, b) in enumerate(self.lib.hair_items(self.section()))]
+
+        def more():
+            if self.me_changed() or self.tx_dirty():
+                return self.say('Save or undo your changes first, then add or remove heads', YELLOW, 8)
+            self.choose_heads()
+        if self.cur[0] == 'sec':
+            items.append(('Add or remove heads...', more))
+        self.modal = dict(kind='menu', title='HEAD', lines=['Choose the head you want to see and change. All of them belong to this costume.'], items=items + [('Back', None)],
+                          sel=min(self.hair_i, len(items) - 1) if items else 0)
+        self.dirty = True
 
     def beside(self, c):
         """the costumes of the same fighter in the same part of the list, in their order"""
@@ -1125,6 +1225,7 @@ class App(TexTab, MusicTab, OldGames):
             for name in names:
                 self.look_edit.pop(('sec', name), None)
                 self.mat_edit.pop(('sec', name), None)
+                self.me_forget(name)
             self.stage_sel, self.ticked = None, ()
 
     # -- another model for a costume
@@ -1191,6 +1292,7 @@ class App(TexTab, MusicTab, OldGames):
             r = self.do(lambda: self.lib.replace_model(s, data, hair, want))
             if r:
                 self.mat_edit.pop(key, None)
+                self.me_forget(key[1])
                 self.show_saved(r)
         if key[0] == 'sec':
             return go()
@@ -1307,6 +1409,10 @@ class App(TexTab, MusicTab, OldGames):
     def editor_rows(self):
         """(label, value text, 0-1, change(step), set(0-1), press) of the open editor"""
         self.load_model()
+        if self.tab in (SPECULAR, EFFECTS) and not self.cur_stage():
+            return self.me_rows() if self.tab == SPECULAR else self.fx_rows()
+        if self.tab == EFFECTS:
+            return []
         if self.tab == ALPHA:
             t, a = self.look_of()
             vals, names = list(t) + list(a), ['Tint red', 'Tint green', 'Tint blue', 'Aura red', 'Aura green', 'Aura blue', 'Aura strength']
@@ -1335,7 +1441,7 @@ class App(TexTab, MusicTab, OldGames):
             if stage:
                 same = sum(1 for _, b in mats if b[:4] == base[:4])
                 if same > 1:
-                    out.append(('Use for all %d parts with this shine' % same, None, None, None, None, self.same_parts))
+                    out.append(('Use for all %d parts with this specular' % same, None, None, None, None, self.same_parts))
             out.append(('Undo the changes to this part', None, None, None, None, self.reset_part))
         real = self.cur and self.cur[0] == 'sec'
         c = self.section()
@@ -1349,7 +1455,7 @@ class App(TexTab, MusicTab, OldGames):
         box = self.editor_frame(im)
         rows = self.editor_rows()
         if not rows:
-            s.text(im, 814, TOP + 60, 'Loading the model...' if not self.model else 'No part of this stage has a shine' if self.model.get('stage') and self.model['paths'][0]
+            s.text(im, 814, TOP + 60, 'Loading the model...' if not self.model else 'No part of this stage has a specular' if self.model.get('stage') and self.model['paths'][0]
                    else 'This model could not be read', 18, DIM)
             return
         self.row[self.tab] %= len(rows)
@@ -1391,6 +1497,8 @@ class App(TexTab, MusicTab, OldGames):
 
     def draw_specular(self, im):
         s = self.skin
+        if not self.cur_stage():
+            return self.draw_parts(im)
         self.load_model()
         y = self.draw_editor(im, 'Drag to turn, right-drag to move, wheel to zoom. Press F to flash the chosen part')
         if not y or not self.model['mats']:
@@ -1496,7 +1604,7 @@ class App(TexTab, MusicTab, OldGames):
         real = key[0] == 'sec'
         if self.lib.is_stage(c):
             return self.ask_text('NEW STAGE', 'Type a name for the new stage. Use letters, numbers, _ and - only',
-                                 self.lib.ini.free_name(key[1].lower() + '_shine'), self.save_shine)
+                                 self.lib.ini.free_name(key[1].lower() + '_specular'), self.save_shine)
 
         def ok(text):
             a = dict(source=key[1] if real else None, want=text, char=c.get('char'), model=c.get('model'), hair=c.get('hair'))
@@ -1528,7 +1636,7 @@ class App(TexTab, MusicTab, OldGames):
         box = (40, TOP, 784, BOTTOM)
         self.panel(im, box)
         for k, (label, tip) in enumerate((('MY STAGES', 'The stages you added to the game'),
-                                          ('ORIGINAL STAGES', "The game's own stages: export them, or change their textures and shine"))):
+                                          ('ORIGINAL STAGES', "The game's own stages: export them, or change their textures and specular"))):
             self.btn(im, (52 + k * 172, TOP + 8, 214 + k * 172, TOP + 36), label, lambda k=k: self.stage_page(k), tip, on=page == k)
         cells = list(G.STAGE_NUMBER) if page else st
         cells = G.SELECTABLE + [x for x in cells if x not in G.SELECTABLE] if page else cells
@@ -1641,8 +1749,7 @@ class App(TexTab, MusicTab, OldGames):
         self.go(tab)
 
     def stage_tools(self):
-        return [('Textures', lambda: self.edit_stage(TEXTURES), 'Recolor or paint the textures of this stage', True),
-                ('Specular', lambda: self.edit_stage(SPECULAR), 'Change how shiny the parts of this stage are, and the color of the shine', True),
+        return [('Model', lambda: self.edit_stage(TEXTURES), 'Open this stage in the model editor: its textures and its specular', True),
                 ('Export', self.export_stage, 'Copy the stage files to a folder, so you can open them in Blender', True)]
 
     def export_stage(self):
@@ -2072,7 +2179,7 @@ class App(TexTab, MusicTab, OldGames):
         def make(scan, keep):
             r = self.do(lambda: newini.generate(self.lib, scan, keep))
             if r:
-                self.look_edit, self.mat_edit, self.cur, self.stage_sel = {}, {}, None, None
+                self.look_edit, self.mat_edit, self.me_all, self.cur, self.stage_sel = {}, {}, {}, None, None
                 self.modal = dict(kind='menu', title='NEW LIST', lines=['Your list has %d costumes and stages now.' % len(r[0])] + r[1][:9],
                                   items=[('OK', None)], sel=0)
         self.modal = dict(kind='menu', title='NEW LIST', sel=0, lines=[
@@ -2091,6 +2198,8 @@ class App(TexTab, MusicTab, OldGames):
         out.append(('1-click install', 'On' if oneclick.registered() else 'Off', "Lets the 1-click buttons on GameBanana's website open this program. It asks before it installs anything", lambda d: self.change_oneclick()))
         out.append(('Mods folder', str(self.lib.folder), 'The folder with your mods. Click to choose a different one', lambda d: self.ask_mods()))
         out.append(('Game folder', self.conf.get('game', ''), "Your copy of the game, used for the menus and for previews of the game's costumes", lambda d: self.ask_game()))
+        have = [g for g in self.old_places()]
+        out.append(('Old game folders', '%d of 4 set' % len(have) if have else 'Not set', 'Where you have DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core, so the import does not ask every time', lambda d: self.old_places_menu()))
         return out
 
     def draw_options(self, im):
@@ -2103,7 +2212,7 @@ class App(TexTab, MusicTab, OldGames):
         for i, (label, value, tip, change) in enumerate(rows):
             if i == len(G.OPTIONS):
                 y += 10
-            b = (46, y, 694, y + 29)
+            b = (46, y, 694, y + 27)
             hot = self.hit(b, lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(1)), tip, ('opt', i))
             on = i == self.row[OPTIONS]
             if on or hot:
@@ -2119,7 +2228,7 @@ class App(TexTab, MusicTab, OldGames):
             else:
                 t = value if s.width(value, 16) < 440 else '..' + value[-1 * max(1, int(len(value) * 420 / s.width(value, 16))):]
                 s.text(im, 680, y + 7, t, 16, DIM, 'r')
-            y += 30
+            y += 28
         self.btn(im, (52, BOTTOM - 72, 342, BOTTOM - 44), 'EXPORT MODELS FROM .AFS...', self.export_afs, "Copy models out of the game's .afs files (chrone.afs, stg.afs ...), so you can open them in Blender")
         self.btn(im, (352, BOTTOM - 72, 682, BOTTOM - 44), 'UPDATES...', self.up_open, 'See what changed in each version, and get the newest one')
         self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'UNDO', self.undo, 'Undo the last change to your mod list', enabled=bool(self.lib.undo))
@@ -2214,7 +2323,7 @@ class App(TexTab, MusicTab, OldGames):
             self.later(lambda: afs.copy(files.values(), to), lambda r, e: self.exported(r, e, to))
 
     def undo(self):
-        self.look_edit, self.mat_edit = {}, {}
+        self.look_edit, self.mat_edit, self.me_all = {}, {}, {}
         if self.lib.undo_last():
             self.changed()
             self.say('Last change undone')
@@ -2286,7 +2395,7 @@ class App(TexTab, MusicTab, OldGames):
         exe, info = os.environ.get('DOA4MM_EXE'), self.up['info']
         if not exe:     # started from the source code
             return webbrowser.open(updater.PAGE)
-        if any(self.unsaved(k) for k in set(self.look_edit) | set(self.mat_edit)):
+        if any(self.unsaved(k) for k in set(self.look_edit) | set(self.mat_edit) | self.me_keys()):
             return self.say('Save your changes to the costumes first, then update', RED, 8)
         if self.gb['busy']:
             return self.say('A mod is being installed. Try again when it is done', RED, 8)
@@ -2397,6 +2506,8 @@ class App(TexTab, MusicTab, OldGames):
             return self.draw_news(im)
         s, m = self.skin, self.modal
         side = m['kind'] in ('heads', 'old')     # the model is beside it
+        if m['kind'] == 'pics':
+            return self.draw_pics(im)
         w = 700 if side else 720
         lines = [x for t in m['lines'] for x in s.wrap(t, 18, w - 60, 4)]
         n = min(len(m['items']), 11)
@@ -2557,6 +2668,8 @@ class App(TexTab, MusicTab, OldGames):
                 self.up_get() if new else self.up_check(True)
             elif k in ('f', 'F', 'X') and self.up['state'] is None and new:
                 self.up_close(True)
+        elif m['kind'] == 'pics' and k in ('Left', 'Right', 'Up', 'Down', 'Prior', 'Next'):
+            m['sel'] = max(0, min(len(m['items']) - 1, m['sel'] + {'Left': -1, 'Right': 1, 'Up': -6, 'Down': 6, 'Prior': -18, 'Next': 18}[k]))
         elif k in ('Up', 'Down', 'Prior', 'Next'):
             m['sel'] = (m['sel'] + {'Up': -1, 'Down': 1, 'Prior': -10, 'Next': 10}[k]) % len(m['items']) if k in ('Up', 'Down') else \
                 max(0, min(len(m['items']) - 1, m['sel'] + (10 if k == 'Next' else -10)))
@@ -2580,6 +2693,9 @@ class App(TexTab, MusicTab, OldGames):
     def back(self):
         if self.modal and self.modal['kind'] == 'heads':
             return self.heads_next()
+        if self.modal and self.modal.get('back'):
+            again, self.modal = self.modal['back'], None
+            return again()
         if self.modal and self.modal['kind'] == 'old':
             return self.old_back()
         if self.modal and not self.modal.get('must'):
@@ -2588,8 +2704,22 @@ class App(TexTab, MusicTab, OldGames):
 
     # ------------------------------------------------------------ input
 
+    me_page = SPECULAR          # the page of the model editor that was open last
+
     def go(self, tab):
-        self.tab, self.dirty, self.hover = tab % 8, True, None
+        self.tab, self.dirty, self.hover = tab, True, None
+        if tab in MODEL:
+            self.me_page = tab
+
+    def me_go(self, i):
+        self.go(MODEL[i])
+
+    def bar(self):
+        return BAR.index(SPECULAR if self.tab in MODEL else self.tab)
+
+    def go_bar(self, i):
+        tab = BAR[i % len(BAR)]
+        self.go(self.me_page if tab == SPECULAR else tab)
 
     def at(self, e):
         return (e.x - self.off[0]) / self.scale, (e.y - self.off[1]) / self.scale
@@ -2612,7 +2742,7 @@ class App(TexTab, MusicTab, OldGames):
             self.hover, self.dirty = name, self.dirty or not (self.modal and all(plain))
             self.canvas.configure(cursor='hand2' if h else '')
 
-    shut = 0
+    shut, with_ctrl = 0, False
 
     def on_down(self, e):
         self.canvas.focus_set()
@@ -2620,7 +2750,7 @@ class App(TexTab, MusicTab, OldGames):
             return
         x, y = self.at(e)
         h = self.find(x, y)
-        self.mouse, self.at_down = (e.x, e.y), (x, y)
+        self.mouse, self.at_down, self.with_ctrl = (e.x, e.y), (x, y), bool(getattr(e, 'state', 0) & 4)
         if h and isinstance(h[1], tuple):
             self.drag = h[1]
             self.row[self.tab] = h[1][1]
@@ -2628,6 +2758,8 @@ class App(TexTab, MusicTab, OldGames):
         elif h:
             self.toast = None
             h[1]()
+            if h[3] and h[3][0] == 'step':
+                self.held = h[3], time.time() + .4
             if h[3] == ('field',):
                 self.field_dirty = True
             else:
@@ -2658,7 +2790,18 @@ class App(TexTab, MusicTab, OldGames):
             self.preview.send('turn %g %g' % ((e.x - self.mouse[0]) * .5, (e.y - self.mouse[1]) * .3))
             self.mouse = (e.x, e.y)
 
+    held = None         # the arrow of a slider that is held down: (its name, when it acts again)
+
+    def hold(self):
+        if self.held and time.time() > self.held[1]:
+            h = next((h for h in self.hits if h[3] == self.held[0]), None)
+            self.held = h and (self.held[0], time.time() + .06)
+            if h:
+                h[1]()
+                self.dirty = True
+
     def on_up(self, e):
+        self.held = None
         self.tx_up()
         self.drag = None
 
@@ -2699,13 +2842,13 @@ class App(TexTab, MusicTab, OldGames):
         for name in (['modal'] if self.modal else ['list', 'stages', 'gb', 'songs', 'who', 'tex']):
             b = self.scroll.get((name, 'box'))
             if b and b[0] <= x < b[2] and b[1] <= y < b[3] and (self.modal or name == {COSTUMES: 'list', TEXTURES: 'tex', STAGES: 'stages', BANANA: 'gb', MUSIC: ('songs', 'who')[self.mu_page]}.get(self.tab)):
-                self.scroll[name] = self.scroll.get(name, 0) + (-1 if up else 1) * (1 if name in ('stages', 'gb', 'tex') else 3)
+                self.scroll[name] = self.scroll.get(name, 0) + (-1 if up else 1) * (1 if name in ('stages', 'gb', 'tex') or self.modal and self.modal['kind'] == 'pics' else 3)
                 self.dirty = True
                 return
-        if self.tab in (ALPHA, SPECULAR):
+        if self.tab in (ALPHA, SPECULAR, EFFECTS):
             h = self.find(x, y)
             rows = self.editor_rows()
-            if h and h[3][0] in ('erow', 'arr', 'slide') and h[3][1] < len(rows) and rows[h[3][1]][3]:
+            if h and h[3][0] in ('erow', 'arr', 'slide', 'step') and h[3][1] < len(rows) and rows[h[3][1]][3]:
                 self.row[self.tab] = h[3][1]
                 rows[h[3][1]][3](1 if up else -1)
 
@@ -2724,17 +2867,19 @@ class App(TexTab, MusicTab, OldGames):
             return self.modal_key(e.keysym, '' if ctrl else e.char)
         k = e.keysym
         if ctrl and k.lower() == 'z':
-            return self.tx_undo() if self.tab == TEXTURES else self.undo()
-        if ctrl and k.lower() == 's' and self.tab == TEXTURES:
+            return self.tx_undo() if self.tab == TEXTURES else self.me_undo() if self.tab in MODEL and not self.cur_stage() else self.undo()
+        if ctrl and k.lower() == 's' and self.tab in MODEL and not (self.tab == SPECULAR and self.cur_stage()):
             return self.tx_save() if self.cur and self.cur[0] == 'sec' else self.tx_save_as()
+        if ctrl and k.lower() in ('c', 'v') and self.tab == SPECULAR and not self.cur_stage():
+            return self.me_copy() if k.lower() == 'c' else self.me_paste()
         if self.tab == TEXTURES and k in ('bracketleft', 'bracketright'):
             return self.tx_brush(1 if k == 'bracketright' else -1)
         if ctrl and k.lower() == 's' and self.tab in (ALPHA, SPECULAR):
             return self.press_row('Save')
         if k == 'Tab':
-            return self.go(self.tab + (-1 if e.state & 1 else 1))
-        if k in ('F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8') and not (k == 'F5' and self.tab == BANANA):
-            return self.go(int(k[1]) - 1)
+            return self.go_bar(self.bar() + (-1 if e.state & 1 else 1))
+        if k in ('F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7') and not (k == 'F5' and self.tab == BANANA):
+            return self.go_bar(int(k[1]) - 1)
         # the keys the footer shows for this tab
         now = {{'Enter': 'return', 'Ins': 'insert', 'Del': 'delete'}.get(key, key.lower()): cmd for key, _, cmd in self.keys_help()}
         cmd = now.get(k.lower()) or {'Escape': 'B', 'Prior': 'PageUp', 'Next': 'PageDown', 'Up': k, 'Down': k, 'Left': k, 'Right': k}.get(k)
@@ -2752,7 +2897,7 @@ class App(TexTab, MusicTab, OldGames):
             return
         self.dirty = True
         if k in ('LB', 'RB'):
-            return self.go(self.tab + (1 if k == 'RB' else -1))
+            return self.go_bar(self.bar() + (1 if k == 'RB' else -1))
         step = {'Up': -1, 'Down': 1, 'PageUp': -10, 'PageDown': 10}.get(k)
         side = {'Left': -1, 'Right': 1}.get(k)
         if self.tab == COSTUMES:
@@ -2786,7 +2931,7 @@ class App(TexTab, MusicTab, OldGames):
                 self.add_files()
             elif k == 'Del' and (self.ticked or self.cur and self.cur[0] == 'sec'):
                 self.ask_remove()
-        elif self.tab in (ALPHA, SPECULAR):
+        elif self.tab in (ALPHA, SPECULAR, EFFECTS):
             rows = self.editor_rows()
             if not rows:
                 return
@@ -2798,7 +2943,9 @@ class App(TexTab, MusicTab, OldGames):
             elif k == 'A' and rows[i][5]:
                 rows[i][5]()
             elif k == 'X':
-                self.face_body() if self.tab == ALPHA else self.flash()
+                self.flash() if self.tab == SPECULAR else self.face_body()
+            elif k == 'undo':
+                self.me_undo()
             elif k == 'Y':
                 self.choose_costume()
             elif k == 'B':
