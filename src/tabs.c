@@ -44,15 +44,15 @@ static BOOL TabsOn(void) { return TabShown(0) || TabShown(1) || TabShown(2) || T
 /* the game's name right of the player's plate, over the costume list */
 static void TabsDraw(void)
 {
-    static const char *const name[7] = {"DOA4", "DOA2HC", "DOA2U", "DOA3", "Mods", "Mods"
+    static const char *const name[8] = {"DOA4", "DOA1U", "DOA2HC", "DOA2U", "DOA3", "Mods", "Mods"
         };
     DWORD p;
     for (p = 0; p < 4; p++) {
         const TabName *t = &s_tabName[p];
-        const char *s = name[t->game % 7];
+        const char *s = name[t->game % 8];
         float x = t->x + 134, w = BaseTextW(s, 0.75f);
         if (!TabShown(p)) continue;
-        if (t->picking && t->game != 6) {
+        if (t->picking && t->game != 7) {
             SprQuad(PM_ARROW + 2, x, 95, 0.6f, 0.6f, COL_SEL);
             SprQuad(PM_ARROW + 3, x + 26 + 74, 95, 0.6f, 0.6f, COL_SEL);
         }

@@ -166,7 +166,7 @@ static volatile BOOL s_muClosing;      /* B / BACK from the main menu: the page 
 #define MU_ANIM 14
 static DWORD s_muResumeId;             /* what the game played when the page opened */
 static BOOL s_bgmChanged;
-static char s_saveBgm[BGM_SLOTS][48];
+static char s_saveBgm[BGM_ALL][48];
 #define SAVE_OPTIONS 16
 static volatile BOOL s_optOpen;
 static DWORD s_optOwner, s_optUndrawn;
@@ -552,15 +552,38 @@ static void MatDraw(void)
 }
 
 /* the characters the music page lists (the select screen's ones; 22 = NPCs left out) */
-static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27};  /* 25-27: menu, demo, training; 23 (a Kasumi copy) isn't a fighter */
+static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,  /* 25-27: menu, demo, training; 23 (a Kasumi copy) isn't a fighter */
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 52};  /* the remixes of The Crash Club */
 #define MU_NCHARS (sizeof MU_CHARS)
 #define MU_ROWS   16
-static const char *const MU_NAME[BGM_SLOTS] = {
+static const char *const MU_NAME[BGM_ALL] = {
     "Zack", "Tina", "Jann Lee", "Ein", "Hayabusa", "Kasumi", "Gen Fu", "Helena", "Leon", "Bass", "Kokoro", "Hayate",
     "Lei Fang", "Ayane", "Eliot", "La Mariposa", "Alpha-152", "Tengu", "Spartan-458", "Brad Wong", "Christie",
-    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training"};
+    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training",
+    "Zack: Remix", "Tina: Remix", "Jann Lee: Remix", "Ein: Remix", "Hayabusa: Remix", "Kasumi: Remix",
+    "Gen Fu: Remix", "Helena: Remix", "Leon: Remix", "Bass: Remix", "Kokoro: Remix", "Hayate: Remix",
+    "Lei Fang: Remix", "Ayane: Remix", "Eliot: Remix", "La Mariposa: Remix", "Alpha-152: Remix", "Tengu: Remix",
+    "Spartan-458: Remix", "Brad Wong: Remix", "Christie: Remix", "Hitomi: Remix", "NPC: Remix", "Kasumi (Alpha): Remix",
+    "Bayman: Remix"};
 
-static const char *SongLabel(int i) { return SongTitle((DWORD)i); }
+static const char *SongLabel(int i) { return i >= 0 && i < 61 && SongHidden((DWORD)i) ? GAME_TITLES[i] : SongTitle((DWORD)i); }
+
+/* the song that the game itself plays there, -1: not known */
+static int MuOwn(int c)
+{
+    DWORD id = s_bgmOrig[c];
+    return s_bgmOrigOk && id >> 28 == 8 && (id & 0xFFFF) < 61 ? (int)(id & 0xFFFF) : -1;
+}
+
+/* what plays there now */
+static int MuNow(int c) { return s_bgmPick[c] >= 0 ? s_bgmPick[c] : MuOwn(c); }
+
+/* a hidden song is on the page all the same while it is the game's own choice for the name on the left */
+static BOOL MuHidden(int i)
+{
+    int c = MU_CHARS[s_muChar];
+    return SongHidden((DWORD)i) && i != MuOwn(c) && i != s_bgmPick[c];
+}
 
 /* the next song the page shows (names "-" are hidden), dir +1 / -1 */
 static int MuStep(int cur, int dir)
@@ -568,7 +591,7 @@ static int MuStep(int cur, int dir)
     int n = (int)s_numSongs, k, i = cur;
     for (k = 0; k < n; k++) {
         i = (i + n + dir) % n;
-        if (!SongHidden((DWORD)i)) return i;
+        if (!MuHidden(i)) return i;
     }
     return cur;
 }
@@ -611,7 +634,8 @@ static int BaseGlyph(char c)
     if (c >= 'a' && c <= 'z') return 31 + c - 'a';
     if (c >= '0' && c <= '9') return 57 + c - '0';
     return c == ',' ? 68 : c == '.' ? 69 : c == ':' ? 72 : c == '\'' ? 73 : c == '-' ? 78 :
-           c == ';' ? 71 : c == '"' ? 74 : c == '!' ? 75 : c == '?' ? 76 : c == '+' ? 77 : c == '/' ? 80 : c == '<' ? 85 : c == '>' ? 86 : c == '(' ? 83 : c == ')' ? 84 : -1;
+           c == ';' ? 71 : c == '"' ? 74 : c == '!' ? 75 : c == '?' ? 76 : c == '+' ? 77 : c == '/' ? 80 : c == '<' ? 85 : c == '>' ? 86 : c == '(' ? 83 : c == ')' ? 84 :
+           c == '*' ? 79 : c == '=' ? 81 : c == '_' ? 82 : c == '%' ? 87 : c == '#' ? 88 : c == '&' ? 89 : c == '@' ? 90 : -1;
 }
 
 static float BaseTextW(const char *s, float k)
@@ -691,6 +715,7 @@ static void FootDraw(const Foot *foot, DWORD n, float t)
 
 /* BGM PLUS-like page: characters left, songs right, the character's song marked. 0.82: drawn like the
  * game's own pages (its bars, titles, see-through boxes, button glyphs), sliding in and out */
+static float FitText(float x, float y, const char *s, float w, DWORD argb, float k);
 static void MusicDraw(void)
 {
     int i, chr = MU_CHARS[s_muChar];
@@ -733,7 +758,7 @@ static void MusicDraw(void)
         BOOL cur = i == s_muChar;
         if (cur) {
             MenuBox(x - 12, y - 4, 364, row - 2, Fade(s_muFocus == 0 ? 0x90FFFFFF : 0x40FFFFFF, t));
-            if (MU_CHARS[i] < BGM_CHARS) LifebarIcon(MU_CHARS[i], x + 362, y - 10, 96.0f, Fade(0xFFFFFFFF, t));
+            if (MU_CHARS[i] < BGM_CHARS || MU_CHARS[i] >= BGM_SLOTS) LifebarIcon(MU_CHARS[i] % BGM_SLOTS, x + 362, y - 10, 96.0f, Fade(0xFFFFFFFF, t));
         }
         GameText(x, y, MU_NAME[MU_CHARS[i]], Fade(cur ? (s_muFocus == 0 ? 0xFF101010 : 0xFFFFFFFF) : 0xFFB8B8C8, t), 1.5f);
         if (s_bgmPick[MU_CHARS[i]] >= 0) GameText(x + 330, y, "*", Fade(0xFFFFD24A, t), 1.5f);
@@ -745,9 +770,10 @@ static void MusicDraw(void)
         static int vis[MAX_SONGS];
         int nv = 0, pos = 0, k;
         float x = rx + sl;
-        if (SongHidden((DWORD)s_muSong)) s_muSong = MuStep(s_muSong, 1);
+        if (s_muFocus == 0 && MuNow(chr) >= 0) s_muSong = MuNow(chr);   /* the list shows the song of the name on the left */
+        if (MuHidden(s_muSong)) s_muSong = MuStep(s_muSong, 1);
         for (k = 0; k < (int)s_numSongs; k++)
-            if (!SongHidden((DWORD)k)) {
+            if (!MuHidden(k)) {
                 if (k == s_muSong) pos = nv;
                 vis[nv++] = k;
             }
@@ -757,19 +783,20 @@ static void MusicDraw(void)
         for (k = s_muSongTop; k < nv && k < s_muSongTop + MU_ROWS; k++) {
             float y = ry + (k - s_muSongTop) * row;
             int i2 = vis[k];
-            BOOL cur = i2 == s_muSong, set = s_bgmPick[chr] == i2, orig = s_bgmPick[chr] < 0 && s_bgmOrigOk &&
-                       (s_bgmOrig[chr] & 0xFFFF) == (DWORD)i2;
+            BOOL cur = i2 == s_muSong, set = s_bgmPick[chr] == i2, orig = MuOwn(chr) == i2;
             if (cur) MenuBox(x - 12, y - 4, 604, row - 2, Fade(s_muFocus == 1 ? 0x90FFFFFF : 0x40FFFFFF, t));
-            GameText(x, y, SongLabel(i2),
+            FitText(x, y, SongLabel(i2), i2 == s_muPlaying ? 430.0f : orig ? 462.0f : i2 >= 61 ? 505.0f : 580.0f,
                      Fade(cur && s_muFocus == 1 ? 0xFF101010 : set ? 0xFFFFD24A : orig ? 0xFF9AD0FF : 0xFFFFFFFF, t), 1.5f);
-            if (i2 >= 61) GameText(x + 530, y, "NEW", Fade(0xFF7CFC7C, t), 1.2f);
-            if (i2 == s_muPlaying) GameText(x + 470, y, ">>", Fade(cur && s_muFocus == 1 ? 0xFF101010 : 0xFF7CFC7C, t), 1.2f);
+            if (orig) GameText(x + 478, y, "DEFAULT", Fade(cur && s_muFocus == 1 ? 0xFF101010 : 0xFF9AD0FF, t), 1.2f);
+            else if (i2 >= 61) GameText(x + 530, y, "NEW", Fade(0xFF7CFC7C, t), 1.2f);
+            if (i2 == s_muPlaying) GameText(x + 440, y, ">>", Fade(cur && s_muFocus == 1 ? 0xFF101010 : 0xFF7CFC7C, t), 1.2f);
         }
         if (s_muSongTop > 0) GameText(x + 290, ry - 34, "-", Fade(0xFFFFFFFF, t), 2.0f);
         if (s_muSongTop + MU_ROWS < nv) GameText(x + 290, ry + MU_ROWS * row - 6, "-", Fade(0xFFFFFFFF, t), 2.0f);
     }
     /* the description line: the character's song */
-    _snprintf(v, sizeof v, "%s: %s", MU_NAME[chr], s_bgmPick[chr] >= 0 ? SongLabel(s_bgmPick[chr]) : "Default");
+    if (MuNow(chr) < 0) _snprintf(v, sizeof v, "%s: Default", MU_NAME[chr]);
+    else _snprintf(v, sizeof v, "%s: %s%s%s", MU_NAME[chr], SongLabel(MuNow(chr)), s_bgmPick[chr] < 0 ? " (Default)" : "", chr >= BGM_SLOTS ? ". It plays in The Crash Club" : "");
     v[sizeof v - 1] = 0;
     if (base) {
         GameBox(50, 604, 1180, 46, (DWORD)(boxA * t));
@@ -1540,7 +1567,7 @@ static void OptionsClose(void)
     s_upOpen = FALSE;
     s_menuBlock[s_optOwner] = TRUE;
     if (s_bgmChanged) {
-        for (c = 0; c < BGM_SLOTS; c++)
+        for (c = 0; c < BGM_ALL; c++)
             _snprintf(s_saveBgm[c], sizeof s_saveBgm[c], "%s", s_bgmPick[c] >= 0 ? s_songs[s_bgmPick[c]] : "default");
         s_bgmChanged = FALSE;
         s_optChanged = TRUE;
@@ -1613,7 +1640,7 @@ static void OptionsChange(int dir)
             s_muFocus = 0;
             s_muPlaying = -1;
             s_muResumeId = s_lastPlayId;
-            s_muSong = s_bgmPick[MU_CHARS[s_muChar]] >= 0 ? s_bgmPick[MU_CHARS[s_muChar]] : 0;
+            s_muSong = MuNow(MU_CHARS[s_muChar]) >= 0 ? MuNow(MU_CHARS[s_muChar]) : 0;
         }
         return;
     case OP_CLOSE:
@@ -2033,7 +2060,7 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
             s_muFocus = 0;
             s_muPlaying = -1;
             s_muResumeId = s_lastPlayId;
-            s_muSong = s_bgmPick[MU_CHARS[s_muChar]] >= 0 ? s_bgmPick[MU_CHARS[s_muChar]] : 0;
+            s_muSong = MuNow(MU_CHARS[s_muChar]) >= 0 ? MuNow(MU_CHARS[s_muChar]) : 0;
             return TRUE;
         }
         return FALSE;
@@ -2061,25 +2088,25 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
         if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) s_muFocus = 0;
         if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) {
             s_muFocus = 1;
-            if (s_bgmPick[chr] >= 0) s_muSong = s_bgmPick[chr];
+            if (MuNow(chr) >= 0) s_muSong = MuNow(chr);
         }
         if (pressed & XINPUT_GAMEPAD_A) {
             if (s_muFocus == 0) {
                 s_muFocus = 1;
-                if (s_bgmPick[chr] >= 0) s_muSong = s_bgmPick[chr];
+                if (MuNow(chr) >= 0) s_muSong = MuNow(chr);
             } else {
-                s_bgmPick[chr] = s_muSong;
+                s_bgmPick[chr] = s_muSong == MuOwn(chr) ? -1 : s_muSong, s_bgmSet[chr] = TRUE;
                 ApplyBgm();
                 s_bgmChanged = TRUE;
             }
         }
         if (pressed & XINPUT_GAMEPAD_Y) {  /* preview: the highlighted song (or the name's song); again to stop */
-            int song = s_muFocus ? s_muSong : s_bgmPick[chr];
+            int song = s_muFocus ? s_muSong : MuNow(chr);
             if (song >= 0 && song != s_muPlaying) MuPlay(0x80000000u | (DWORD)song), s_muPlaying = song;
             else MuStopPreview();
         }
         if (pressed & XINPUT_GAMEPAD_X) {
-            s_bgmPick[chr] = -1;
+            s_bgmPick[chr] = -1, s_bgmSet[chr] = TRUE;
             ApplyBgm();
             s_bgmChanged = TRUE;
         }
@@ -2442,8 +2469,8 @@ static void SaveIni(DWORD what)
         v[sizeof v - 1] = 0;
         if (ok) ok = IniSet(buf, cap, "options", "costume_rows", NULL, v, eol);
         if (ok) ok = IniSet(buf, cap, "options", "versus_music", NULL, VM_NAME[s_opt_vmusic % VM_COUNT], eol);
-        for (i = 0; i < BGM_SLOTS && ok; i++)
-            if (s_saveBgm[i][0] && i != 22) ok = IniSet(buf, cap, "bgm", BGM_KEY[i], NULL, s_saveBgm[i], eol);
+        for (i = 0; i < BGM_ALL && ok; i++)
+            if (s_saveBgm[i][0] && i != 22 && (i < BGM_SLOTS || s_bgmSet[i])) ok = IniSet(buf, cap, "bgm", BGM_KEY[i], NULL, s_saveBgm[i], eol);
     } else if (what & (SAVE_MAT | SAVE_MAT_NEW)) {
         DWORD i, n = 0, lsize = s_saveMatN * 72 + 1;
         char *lines = (char *)MemAlloc(lsize);

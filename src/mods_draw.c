@@ -621,6 +621,41 @@ static void RoomDraw(float wx, float wy, DWORD argb)
     MenuBox(wx - 1, wy, 2, NK_H, (argb & 0xFF000000) | 0x181C10), MenuBox(wx + NK_W - 1, wy, 2, NK_H, (argb & 0xFF000000) | 0x181C10);
 }
 
+/* the installed mods one fighter at a time, D-pad left and right: s_mdWho -1 all, a character, WHO_STAGES */
+#define WHO_STAGES 100
+static int s_mdWho = -1;
+static WORD s_mdView[MGR_MAX];
+static DWORD s_mdViewN;
+
+static int WhoOf(const MmItem *q) { return q->stage ? WHO_STAGES : q->chr; }
+
+static void ModsView(void)
+{
+    DWORD i;
+    for (;;) {
+        for (i = s_mdViewN = 0; s_mm && i < s_mmN && s_mdViewN < MGR_MAX; i++)
+            if (s_mdWho < 0 || WhoOf(&s_mm[i]) == s_mdWho) s_mdView[s_mdViewN++] = (WORD)i;
+        if (s_mdViewN || s_mdWho < 0 || s_mdBusy) return;   /* the list is empty for a moment while it is read again */
+        s_mdWho = -1;           /* the last one of this fighter was removed */
+    }
+}
+
+/* the next fighter that has mods (in the order of the numbers), all of them in between */
+static void ModsWho(int dir)
+{
+    int best = -1, k, edge = -1;
+    DWORD i;
+    for (i = 0; s_mm && i < s_mmN; i++) {
+        k = WhoOf(&s_mm[i]);
+        if (s_mdWho >= 0 ? (dir > 0 ? k > s_mdWho && (best < 0 || k < best) : k < s_mdWho && k > best) : (edge < 0 || (dir > 0 ? k < edge : k > edge))) {
+            if (s_mdWho >= 0) best = k;
+            else edge = k;
+        }
+    }
+    s_mdWho = s_mdWho >= 0 ? best : edge;
+    s_mdRow[0] = s_mdTop[0] = 0, s_mdRest = 0;
+}
+
 static void ModsDraw(void)
 {
     static const char *const tabs[2] = {"INSTALLED", "GAMEBANANA"};
@@ -667,10 +702,11 @@ static void ModsDraw(void)
     v[0] = 0;
     if (s_mdTab == 0) {
         const float row = 37, ly = PY + 112;
-        if (!busy) ModsList(s_mmN, MD_ROWS, &s_mdRow[0], &s_mdTop[0]);
-        for (i = 0; s_mm && i < s_mmN; i++) on += !s_mm[i].off;
-        for (k = s_mdTop[0]; s_mm && k < (int)s_mmN && k < s_mdTop[0] + MD_ROWS; k++) {
-            const MmItem *q = &s_mm[k];
+        ModsView();
+        if (!busy) ModsList(s_mdViewN, MD_ROWS, &s_mdRow[0], &s_mdTop[0]);
+        for (i = 0; i < s_mdViewN; i++) on += !s_mm[s_mdView[i]].off;
+        for (k = s_mdTop[0]; k < (int)s_mdViewN && k < s_mdTop[0] + MD_ROWS; k++) {
+            const MmItem *q = &s_mm[s_mdView[k]];
             BOOL cur = k == s_mdRow[0];
             DWORD c = cur ? black : q->off ? dull : white;
             y = ly + (k - s_mdTop[0]) * row, x = PX + 34 - sl;
@@ -680,15 +716,28 @@ static void ModsDraw(void)
             else FitText(x + 62, y + 5, q->stage ? "Stage" : "?", 80, Fade(cur ? c : q->off ? dull : grey, t), 1.45f);
             FitText(x + 150, y + 5, q->name, 322, Fade(c, t), 1.55f);
         }
-        ShopScroll(PX + PW - 34 - sl, ly - 4, MD_ROWS * row, (int)s_mmN, MD_ROWS, s_mdTop[0], t);
+        ShopScroll(PX + PW - 34 - sl, ly - 4, MD_ROWS * row, (int)s_mdViewN, MD_ROWS, s_mdTop[0], t);
         if (!s_mmN && !busy) GameText(PX + 34 - sl, ly, "No mods installed yet", Fade(grey, t), 1.5f);
-        _snprintf(v, sizeof v, "%u of %u mods are on", on, s_mmN);
-        FitShade(PX + 34 - sl, PY + 66, v, 440, Fade(white, t), 1.5f);
-        it = s_mm && s_mdRow[0] < (int)s_mmN ? &s_mm[s_mdRow[0]] : NULL;
+        _snprintf(v, sizeof v, s_mdWho < 0 ? "%u of %u mods are on" : "%u of %u on", on, s_mdViewN);
+        v[sizeof v - 1] = 0;
+        x = PX + 34 - sl, y = PY + 66;
+        if (s_mmN) {            /* whose mods: < face name >, how many on the right */
+            float w = GameTextWidth(v, 1.35f), nx = x + 24;
+            FitShade(x, y, "<", 30, Fade(gold, t), 1.6f);
+            if (s_mdWho >= 0 && s_mdWho < 25) LifebarIcon((DWORD)s_mdWho, nx, y - 7, 84, Fade(white, t)), nx += 94;
+            FitShade(nx, y, s_mdWho < 0 ? "All" : s_mdWho == WHO_STAGES ? "Stages" : s_mdWho < MD_CHARS ? MD_NAME[s_mdWho] : "?", 440 - w - 30 - (nx - x), Fade(white, t), 1.5f);
+            FitShade(x + 440 - w, y + 2, v, 300, Fade(grey, t), 1.35f);
+            FitShade(x + 456, y, ">", 30, Fade(gold, t), 1.6f);
+        }
+        it = s_mdRow[0] < (int)s_mdViewN ? &s_mm[s_mdView[s_mdRow[0]]] : NULL;
         if (it) {
             const float tw = RW - 80;
             char kind[64];
-            _snprintf(kind, sizeof kind, "%s%s%s", it->stage ? "Stage" : "Costume of ", it->stage ? "" : it->chr < MD_CHARS ? MD_NAME[it->chr] : "?", it->off ? ", off" : "");
+            if (it->stage) _snprintf(kind, sizeof kind, "Stage%s", it->off ? ", off" : "");
+            else {
+                const char *who = it->chr < MD_CHARS ? MD_NAME[it->chr] : "?";
+                _snprintf(kind, sizeof kind, "%s's Costume%s", who, it->off ? ", off" : "");
+            }
             kind[sizeof kind - 1] = 0;
             if (shop) {   /* what Nikki says: the shop's bubble (160097 - 160099) */
                 const float bx = RX + (RW - NK_W) * 0.5f + sl, by = PY + 381, bh = 120;
@@ -763,8 +812,10 @@ static void ModsDraw(void)
             y += 25;
             if (full) {
                 int top = s_mdFileRow > 2 ? s_mdFileRow - 2 : 0;
-                WrapText(x, y, s_gbText, RW - 68, 3, Fade(white, t), 1.25f, 23);
-                y = PY + PH - 104;
+                int files = s_gfN > 3 ? 3 : s_gfN ? (int)s_gfN : 1;
+                const float fy = PY + PH - 24 - 27 * files;     /* the files stand at the bottom, the text gets the lines above them */
+                WrapText(x, y, s_gbText, RW - 68, (int)((fy - 10 - y) / 23), Fade(white, t), 1.25f, 23);
+                y = fy;
                 for (i = (DWORD)top; i < s_gfN && i < (DWORD)top + 3; i++, y += 27) {
                     BOOL cur = s_mdFocus && (int)i == s_mdFileRow;
                     MenuBox(x - 8, y - 4, RW - 52, 25, Fade(cur ? 0xE0FFFFFF : 0x50000000, t));
@@ -894,7 +945,12 @@ static void ModsInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad)
         return;
     }
     if (s_mdFocus) row = &s_mdFileRow;
-    n = s_mdFocus ? (int)s_gfN : s_mdTab ? (int)s_gbN : (int)s_mmN;
+    ModsView();
+    if (!s_mdTab && (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) {
+        ModsWho(pressed & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : -1);
+        return;
+    }
+    n = s_mdFocus ? (int)s_gfN : s_mdTab ? (int)s_gbN : (int)s_mdViewN;
     if (n && step) {
         *row = (*row + step + n) % n;
         if (!s_mdFocus) s_mdRest = 0;
@@ -902,15 +958,16 @@ static void ModsInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad)
     }
     if (*row >= n) *row = 0;
     if (s_mdTab == 0) {
-        const MmItem *m;
+        const MmItem *m, *up;
         if (!s_mm || !n) return;
-        m = &s_mm[*row];
+        m = &s_mm[s_mdView[*row]];
+        up = *row > 0 ? &s_mm[s_mdView[*row - 1]] : NULL;      /* the one shown above it */
         strcpy(s_mdArg, m->name);
         if (more && !m->stage && s_svOk) {
             ViewOpen(m->name, FALSE);
         } else if (pressed & XINPUT_GAMEPAD_A) ModsAsk(JOB_TOGGLE);
-        else if ((pressed & XINPUT_GAMEPAD_X) && *row > 0 && m[-1].chr == m->chr && m[-1].stage == m->stage) {
-            strcpy(s_mdArg2, m[-1].name);
+        else if ((pressed & XINPUT_GAMEPAD_X) && up && up->chr == m->chr && up->stage == m->stage) {
+            strcpy(s_mdArg2, up->name);
             --*row;
             ModsAsk(JOB_UP);
         } else if (pressed & XINPUT_GAMEPAD_Y) {

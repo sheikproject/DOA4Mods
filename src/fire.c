@@ -285,3 +285,69 @@ static void FireStart(void)
     for (i = 0; i < n; i++) WriteCode(to + i * 4, w[i]);
     WriteCode(T(0x82337DE8) + 6 * 4, to);
 }
+
+/* Texture animations (1.35): pictures that follow each other in a costume, each a texture of its own (the atom on the chest of Zack's
+ * alien costumes). The game never uses the last word of a mesh's layer; there the file says F1, how many pictures, how many frames
+ * each of them stays. Layer +8 is the number of the first picture, +0xC the one the game draws with (82783400 reads it for every
+ * draw): only that changes. */
+#define PICTURE_MARK(v) ((v) >> 24 == 0xF1 && ((v) >> 16 & 0xFF) > 1 && ((v) >> 8 & 0xFF))
+static struct { DWORD base, end, n, layer[24]; } s_moving[8];      /* the models of the 4 slots, then their extra parts */
+
+static BOOL PictureIn(DWORD k, DWORD at, DWORD size)
+{
+    return !(at & 3) && at >= s_moving[k].base && at + size > at && at + size <= s_moving[k].end;
+}
+
+static void PictureFind(DWORD k, DWORD base)
+{
+    DWORD g, t, n, o, m, mt, mc, i, lc, at;
+    s_moving[k].base = base, s_moving[k].end = base + 0xC + G32(base + 4), s_moving[k].n = 0;
+    if (G32(base) != 0x58505232 || G32(base + 4) > 0x800000) return;
+    g = base + G32(base + 0x24);
+    if (!PictureIn(k, g, 0x30)) return;
+    n = G32(g + 0x20), t = G32(g + 0x2C);
+    if (n > 1024 || !PictureIn(k, t, n * 4)) return;
+    for (o = 0; o < n; o++) {
+        DWORD obj = G32(t + o * 4);
+        if (!PictureIn(k, obj, 0x24)) continue;
+        mc = G32(obj + 0x14), mt = G32(obj + 0x20);
+        if (mc > 256 || !PictureIn(k, mt, mc * 4)) continue;
+        for (m = 0; m < mc; m++) {
+            DWORD mesh = G32(mt + m * 4);
+            if (!PictureIn(k, mesh, 0xC0)) continue;
+            lc = G32(mesh + 0x18), at = mesh + G32(mesh + 0x1C);
+            if (lc > 8 || !PictureIn(k, at, lc * 0x40)) continue;
+            for (i = 0; i < lc; i++, at += 0x40)
+                if (PICTURE_MARK(G32(at + 0x3C)) && s_moving[k].n < 24) s_moving[k].layer[s_moving[k].n++] = at;
+        }
+    }
+}
+
+/* game thread, every frame */
+static void PictureStep(void)
+{
+    static DWORD tick;
+    DWORD k, i;
+    tick++;
+    for (k = 0; k < 8; k++) {
+        DWORD h = G32(G_MODEL_RES + k * 4), base, user, first, count;
+        if (G8(G_LOAD_STATE + (k & 3) * 0x2C) != 0xFF || !h || !MmIsAddressValid((PVOID)h) || !(base = G32(h)) ||
+            !MmIsAddressValid((PVOID)base) || !(base = G32(base)) || !MmIsAddressValid((PVOID)base)) {
+            s_moving[k].base = 0;       /* a file is being read: look again when it is there */
+            continue;
+        }
+        if (s_moving[k].base != base) PictureFind(k, base);
+        if (!s_moving[k].n) continue;
+        user = base + G32(base + 0x14);
+        if (!PictureIn(k, user, 0x1C)) continue;
+        count = G32(user + 0x14), first = G32(user + 0x18);
+        for (i = 0; i < s_moving[k].n; i++) {
+            DWORD l = s_moving[k].layer[i], v = G32(l + 0x3C), pic, e;
+            if (!PICTURE_MARK(v) || !G32(l + 0xC)) continue;
+            pic = G32(l + 8) + tick / (v >> 8 & 0xFF) % (v >> 16 & 0xFF);
+            e = base + 0x10 + (first + pic) * 16;
+            if (pic >= count || !PictureIn(k, e, 16) || !PictureIn(k, e = base + G32(e + 4) + 0xC, 0x28)) continue;
+            G32(l + 0xC) = e;
+        }
+    }
+}

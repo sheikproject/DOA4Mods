@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.30"
+#define PLUGIN_VERSION  "1.31"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -1095,11 +1095,16 @@ static BOOL s_opt_tag_stages;  /* tag_all_stages = 1 */
 #define BGM_CHARS  25
 #define BGM_EXTRA  3                         /* main_menu, demo, training (after the characters) */
 #define BGM_SLOTS  (BGM_CHARS + BGM_EXTRA)
+#define BGM_ALL    (BGM_SLOTS + BGM_CHARS)   /* then the characters again: their remixes, which only play in The Crash Club */
 #define MAX_SONGS  512
-static const char *const BGM_KEY[BGM_SLOTS] = {
+static const char *const BGM_KEY[BGM_ALL] = {
     "zack", "tina", "jannlee", "ein", "hayabusa", "kasumi", "genfu", "helena", "leon", "bass", "kokoro", "hayate",
     "leifang", "ayane", "eliot", "lamariposa", "alpha152", "tengu", "spartan458", "bradwong", "christie", "hitomi",
-    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training"};
+    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training",
+    "zack_remix", "tina_remix", "jannlee_remix", "ein_remix", "hayabusa_remix", "kasumi_remix", "genfu_remix", "helena_remix",
+    "leon_remix", "bass_remix", "kokoro_remix", "hayate_remix", "leifang_remix", "ayane_remix", "eliot_remix", "lamariposa_remix",
+    "alpha152_remix", "tengu_remix", "spartan458_remix", "bradwong_remix", "christie_remix", "hitomi_remix", "npc_remix",
+    "kasumi_alpha_remix", "bayman_remix"};
 /* songs the game names in its code (ori rX, rX, <id>), the extra slots' sites: bgm_select 0x1F at the 7
  * places that start the menus' music, bgm_eat 0x0A where the opening demo picks its song (8244F918),
  * bgm_sparring 0x22 in training's music setter 823F6F00 (its Spartan stage plays bgm_spa, kept) */
@@ -1138,19 +1143,21 @@ static const char *const GAME_TITLES[61] = {
 #define MAX_SONG_NAMES 128
 static char (*s_songNameCue)[48], (*s_songNameVal)[48];   /* MAX_SONG_NAMES each, made with the first one */
 static DWORD s_numSongNames;
-static char s_bgmCue[BGM_SLOTS][48];     /* from [bgm]: the cue name, "" = the game's own */
+static BYTE s_bgmSet[BGM_ALL];           /* doa4lr.ini has a line for it */
+static char s_bgmCue[BGM_ALL][48];       /* from [bgm]: the cue name, "" = the game's own */
 static char s_songs[MAX_SONGS][48];      /* the game's 61 (index = id), then the bank's new cues */
 static WORD s_songCue[MAX_SONGS];         /* new songs: their cue index in the mods xsb */
 static DWORD s_numSongs;
-static int s_bgmPick[BGM_SLOTS];          /* index into s_songs, -1 the game's own */
-static DWORD s_bgmOrig[BGM_SLOTS];
+static int s_bgmPick[BGM_ALL];            /* index into s_songs, -1 the game's own */
+static DWORD s_bgmOrig[BGM_ALL];
 static BOOL s_bgmOrigOk;
 
 static void BgmIniKey(const char *key, const char *val)
 {
     DWORD c;
-    for (c = 0; c < BGM_SLOTS; c++)
+    for (c = 0; c < BGM_ALL; c++)
         if (!_stricmp(key, BGM_KEY[c])) {
+            s_bgmSet[c] = TRUE;
             _snprintf(s_bgmCue[c], sizeof s_bgmCue[c], "%s", _stricmp(val, "default") ? val : "");
             s_bgmCue[c][sizeof s_bgmCue[c] - 1] = 0;
             return;
@@ -1258,7 +1265,7 @@ static void ApplyBgm(void)
     DWORD c, t = T(0x821E4388);
     EnsureBgmIds();
     if (!s_bgmOrigOk) {
-        for (c = 0; c < BGM_CHARS; c++) s_bgmOrig[c] = G32(t + c * 4);
+        for (c = 0; c < BGM_CHARS; c++) s_bgmOrig[c] = G32(t + c * 4), s_bgmOrig[BGM_SLOTS + c] = G32(t + 0x68 + c * 4);
         for (c = 0; c < BGM_EXTRA; c++) s_bgmOrig[BGM_CHARS + c] = 0x80000000u | BGM_EXTRA_ID[c];
         for (c = 0; c < sizeof BGM_SITE / 4; c++)
             if ((s_bgmSiteOk[c] = (BYTE)CodeIs(BGM_SITE[c], BGM_SITE_WORD[c])) == 0)
@@ -1268,8 +1275,11 @@ static void ApplyBgm(void)
                 Log("music: demo script %08X is not as expected, it keeps the game's song", BGM_DEMO_ID[c]);
         s_bgmOrigOk = TRUE;
     }
-    for (c = 0; c < BGM_CHARS; c++)
+    for (c = 0; c < BGM_CHARS; c++) {
+        int r = s_bgmPick[BGM_SLOTS + c];
         G32(t + c * 4) = s_bgmPick[c] >= 0 ? 0x80000000u | (DWORD)s_bgmPick[c] : s_bgmOrig[c];
+        G32(t + 0x68 + c * 4) = r >= 0 ? 0x80000000u | (DWORD)r : s_bgmOrig[BGM_SLOTS + c];   /* the game reads these on stage 0x24 */
+    }
     for (c = 0; c < sizeof BGM_SITE / 4; c++)
         if (s_bgmSiteOk[c]) {
             int pick = s_bgmPick[BGM_CHARS + BGM_SITE_SLOT[c]];
@@ -1346,7 +1356,7 @@ static void LoadSongs(BOOL from_mods)
     }
     MemFree(buf);
     if (from_mods) LoadBankNames();
-    for (c = 0; c < BGM_SLOTS; c++) {
+    for (c = 0; c < BGM_ALL; c++) {
         s_bgmPick[c] = -1;
         if (!s_bgmCue[c][0]) continue;
         for (i = 0; i < s_numSongs && strcmp(s_songs[i], s_bgmCue[c]); i++) {}
@@ -5176,16 +5186,17 @@ static DWORD Hook_GetSize(DWORD file)
     return ((GetSizeFn)Tramp_GetSize)(file);
 }
 
-/* where a costume comes from: 0 DOA4 (also when a mod replaces its files), 1 DOA2 Hard*Core, 2 DOA2 Ultimate, 3 DOA3,
- * 4 a mod (every other section of doa4lr.ini). The Mod Manager's imported models are called doa2_..., doa3_... and doahc_... */
+/* where a costume comes from: 0 DOA4 (also when a mod replaces its files), 1 DOA1 Ultimate, 2 DOA2 Hard*Core, 3 DOA2 Ultimate,
+ * 4 DOA3, 5 a mod (every other section of doa4lr.ini). The Mod Manager's imported models are called doa1_..., doahc_..., doa2_...
+ * and doa3_... */
 static DWORD CosGame(DWORD c, DWORD idx)
 {
     DWORD f = idx < s_list_len[c] ? s_list[c][idx * 4] : FILE_NONE;
     const char *n;
     if (idx >= MAX_COSTUMES || !s_entry_sec[c][idx]) return 0;
-    if (!IsMod(f)) return 4;                /* a new look of a costume of the disc */
+    if (!IsMod(f)) return 5;                /* a new look of a costume of the disc */
     n = s_files[f - MOD_FILE_BASE].name;
-    return _strnicmp(n, "doahc_", 6) == 0 ? 1 : _strnicmp(n, "doa2_", 5) == 0 ? 2 : _strnicmp(n, "doa3_", 5) == 0 ? 3 : 4;
+    return _strnicmp(n, "doa1_", 5) == 0 ? 1 : _strnicmp(n, "doahc_", 6) == 0 ? 2 : _strnicmp(n, "doa2_", 5) == 0 ? 3 : _strnicmp(n, "doa3_", 5) == 0 ? 4 : 5;
 }
 
 /* the costumes [lo, hi) of cos's game on character select (they stand together), and that game. FALSE:
@@ -5221,11 +5232,11 @@ static void ApplyVisible(void)
         DWORD hc = s_hid_cos[c], hm = s_hid_map[c], hn = s_opt_hidden ? 0 : s_hid_n[c], n;
         if (!s_modded[c]) continue;
         if (s_opt_tabs) {
-            /* sorted: DOA4, DOA2 Hard*Core, DOA2 Ultimate, DOA3, the mods, what was saved on this character select */
+            /* sorted: DOA4, DOA1 Ultimate, DOA2 Hard*Core, DOA2 Ultimate, DOA3, the mods, what was saved on this character select */
             DWORD m = 0, old = s_costumes[c] - s_cosNew[c];
-            for (g = n = 0; g < 7; g++)
+            for (g = n = 0; g < 8; g++)
                 for (i = at = 0; i < s_costumes[c]; at += s_hair[c][i++]) {
-                    if ((hn && i >= hc && i < hc + hn) || (i < old ? CosGame(c, s_map[c][at]) : 5) != g) continue;
+                    if ((hn && i >= hc && i < hc + hn) || (i < old ? CosGame(c, s_map[c][at]) : 6) != g) continue;
                     v_hair[c][n++] = s_hair[c][i];
                     for (k = 0; k < s_hair[c][i]; k++) v_map[c][m++] = s_map[c][at + k];
                 }
@@ -6409,6 +6420,7 @@ static DWORD Hook_SelUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f
  * outside that window: 0.34 set the switch there and it never reached the main render).
  * A fight's scene code sets it in the same window. */
 static void MatService(void);
+static void PictureStep(void);
 
 static DWORD Hook_EffUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
@@ -6417,6 +6429,7 @@ static DWORD Hook_EffUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f
     s_gameSp = (DWORD)&r;
     r = ((Fn8)Tramp_EffUpdate)(a, b, c, d, e, f, g, h);
     LookSync();
+    PictureStep();
     if (s_on_select && s_sel_built && (s_sel_ok[0] || s_sel_ok[1] || s_sel_ok[2] || s_sel_ok[3]) && GetTickCount() - s_sel_tick < 100) {
         G32(G_SPECIAL_PASS) = 1;
         if (!logged) SelStep(12, 0);
