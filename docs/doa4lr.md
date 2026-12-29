@@ -184,6 +184,6 @@ alpha_select    = 1
 
 ## Music
 
-On Rev 1, choose the song of each character in the Music menu. The game saves your choices under `[bgm]`.
+On Rev 1, choose the song of each character in the Music menu. The game saves your choices under `[bgm]`. A name with `_remix`, for example `kasumi_remix`, is the song for The Crash Club.
 
 To use custom songs, put `bgm_stream.xsb` and `bgm_stream.xwb` in the `DOA4Mods` folder. You need both files. The [music guide](music.md) explains how to make them.
