@@ -91,7 +91,8 @@ class Skin:
         self.cells, self.glyphs, self.memo, self.fonts = {}, {}, {}, {}
         for name, image, rows, words in (('small', 3, 32, SMALL), ('big', 2, 28, BIG)):
             self.fonts[name] = self._letters(self.sel.image(image), rows, words)
-        self.fonts['small'].setdefault('X', self._draw_x(self.fonts['small']['E']))    # no word has one
+        for c in 'XJ4':         # no word has one
+            self.fonts['small'].setdefault(c, self._draw(self.fonts['small']['E'], c))
 
     # -- chrome letters, cut out of the game's own words
     @staticmethod
@@ -116,8 +117,8 @@ class Skin:
         return out
 
     @staticmethod
-    def _draw_x(e):
-        """an X like the small letters: as high, slanted and wide as the E, with its dark rim"""
+    def _draw(e, letter):
+        """an X, J or 4 like the small letters: as high, slanted and wide as the E, with its dark rim"""
         p = np.array(e).astype(int)
         ink = (p[..., :3].max(2) > 150) & (p[..., 3] > 120)
         r = np.nonzero(ink.any(1))[0]
@@ -126,9 +127,13 @@ class Skin:
         x0 = 4
         big = Image.new('L', ((x0 + w + 9) * k, 32 * k))
         d = ImageDraw.Draw(big)
-        for a, b in ((0, w - thick), (w - thick, 0)):       # upper and lower end of a stroke
-            d.polygon([(q * k, v * k) for q, v in ((x0 + a + lean * h, y0), (x0 + a + thick + lean * h, y0),
-                                                   (x0 + b + thick, y1), (x0 + b, y1))], fill=255)
+        right, bar = w - thick, 4.6
+        # strokes: left end at the top and at the bottom, how wide, from where to where down the letter
+        for a, b, wide, top, end in {'X': ((0, right, thick, 0, h), (right, 0, thick, 0, h)),
+                                     'J': ((right, right, thick, 0, h), (0, 0, w, h - bar, h), (0, 0, thick, h * .6, h)),
+                                     '4': ((right, right, thick, 0, h), (0, 0, w, h * .5, h * .5 + bar), (0, 0, thick, 0, h * .5 + bar))}[letter]:
+            d.polygon([(q * k, v * k) for q, v in ((x0 + a + lean * (h - top), y0 + top), (x0 + a + wide + lean * (h - top), y0 + top),
+                                                   (x0 + b + wide + lean * (h - end), y0 + end), (x0 + b + lean * (h - end), y0 + end))], fill=255)
         m = big.resize((big.width // k, 32), Image.BOX)
         rim = np.array(m.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.BoxBlur(.6))) / 255
         dark = p[~ink & (p[..., 3] > 40)]
