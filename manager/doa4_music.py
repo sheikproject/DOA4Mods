@@ -251,6 +251,72 @@ def encode_xma(pcm, rate):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def xma1_to_xma2(data, ch, rate, most=0):
+    """a wave of the game (XMA1) as an XMA2 RIFF file, for xma2encode /DecodeToPCM: the same frames, packed into
+    blocks of 32 packets that each start with a new frame. most: stop after so many samples. -> the bytes of the file"""
+    P, PB, BLOCK, left = len(data) // 2048, 2044 * 8, 32, most // 512 or -1
+    pk = np.frombuffer(data[:P * 2048], np.uint8).reshape(P, 2048)
+    bits, w15 = np.unpackbits(pk[:, 4:].reshape(-1)), 1 << np.arange(14, -1, -1)
+    cur, blocks, block, used = struct.unpack_from('>I', data)[0] >> 11 & 0x7FFF, [], [], 0
+    while cur + 15 <= len(bits) and left:
+        left -= 1
+        n = int(bits[cur:cur + 15] @ w15)
+        if n < 15 or n == 0x7FFF or cur + n > len(bits):
+            break
+        if used + n > BLOCK * PB:
+            blocks.append(block)
+            block, used = [], 0
+        block.append(bits[cur:cur + n].copy())
+        used += n
+        cur += n
+    blocks.append(block)
+    out, seek, total = bytearray(), [], 0
+    for block in blocks:
+        starts = np.cumsum([0] + [len(f) for f in block])
+        pack = starts[:-1] // PB
+        for k, f in enumerate(block):
+            f[-1] = k + 1 < len(block) and pack[k + 1] == pack[k]
+        size = BLOCK if block is not blocks[-1] else -(-int(starts[-1]) // PB)
+        body = np.ones(size * PB, np.uint8)
+        body[:starts[-1]] = np.concatenate(block)
+        body = np.packbits(body).reshape(size, 2044)
+        for k in range(size):
+            mine = np.nonzero(pack == k)[0]
+            off = int(starts[mine[0]]) - k * PB if len(mine) else 0x7FFF
+            out += struct.pack('>I', len(mine) << 26 | off << 11 | 1 << 8) + body[k].tobytes()
+        total += len(block) * 512
+        seek.append(total)
+    fmt = struct.pack('<HHIIHHHHIIIIIIIBBH', 0x166, ch, rate, len(out) * rate // total, ch * 2, 16, 34, 1, 3 if ch == 2 else 4, total, BLOCK * 2048, 0, total, 0, 0, 0, 4, len(blocks))
+    chunks = b''.join(k + struct.pack('<I', len(v)) + v for k, v in ((b'fmt ', fmt), (b'data', bytes(out)), (b'seek', struct.pack('>%dI' % len(seek), *seek))))
+    return b'RIFF' + struct.pack('<I', len(chunks) + 4) + b'WAVE' + chunks
+
+
+def game_song(xsb, xwb_path, cue, seconds=0):
+    """a song of the game's own bank as it plays: its waves one after the other, the first seconds of it -> (rate, pcm)"""
+    bank, out, rate = Xwb(xwb_path), [], 48000
+    for _, wave, _ in xsb.clips(xsb.cues[cue][1]):
+        _, fmt, at, size = bank.entries[wave][:4]
+        ch, rate = fmt >> 1 & 7, fmt >> 4 & 0x3FFFF
+        need = seconds * rate - sum(map(len, out))
+        if seconds and need < 2048:
+            break
+        with open(xwb_path, 'rb') as f:
+            f.seek(bank.seg[4][0] + at)
+            data = f.read(min(size, need * 2 * ch & ~2047) if seconds else size)      # XMA never takes more room than PCM
+        if not fmt & 1:
+            out.append(np.frombuffer(data, '>i2').reshape(-1, ch))
+            continue
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, 'song.xma')
+            with open(path, 'wb') as f:
+                f.write(xma1_to_xma2(data[:need + 2047] if seconds else data, ch, rate, need if seconds else 0))
+            out.append(decode_xma(path)[1])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return rate, np.concatenate(out)
+
+
 def find_vgmstream():
     here = os.path.dirname(os.path.abspath(__file__))
     for p in (os.path.join(here, 'vgmstream', 'vgmstream-cli.exe'), os.path.join(here, 'vgmstream-cli.exe'),
