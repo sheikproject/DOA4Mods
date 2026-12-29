@@ -19,8 +19,7 @@ If your mods are on the console, copy the `DOA4Mods` folder to your PC, make you
 |---|---|
 | Costumes | Add, import, preview, rename, turn off, replace, export or remove costumes. Choose their heads, their order and their fighter |
 | Alpha Editor | Give a costume Alpha-152's transparent look and change its colors |
-| Specular Editor | Change the shine of each part of a costume |
-| Textures | Paint or replace textures and see the result on the model right away |
+| Model Editor | Change the colors, shine, textures, texture animations and taunt effects of a costume and see the result on the model right away |
 | Stages | Import, rename, turn off or remove stages. Give them a picture. Export or edit the original stages |
 | Music | Add your own songs and choose who uses them. See the [music guide](music.md) |
 | GameBanana | Download and install mods |
@@ -38,11 +37,14 @@ A costume made for one fighter does not always fit another one. Check it in the 
 
 Press **Import** in the Costumes tab. You can import costumes and story characters from:
 
+- Dead or Alive 1 Ultimate (Xbox, on a disc of Dead or Alive Ultimate)
 - Dead or Alive 2 Ultimate (Xbox)
 - Dead or Alive 3 (Xbox)
 - Dead or Alive 2 Hard*Core (PlayStation 2, Japan)
 
-You need your own copy of the game. Choose the disc image (`.iso`), the game folder or single files. Then choose a fighter, select the costumes and press Import.
+You need your own copy of the game. Choose the disc image (`.iso`), the game folder or single files. Then choose **Import all costumes**, or choose a fighter, select the costumes and press Import.
+
+If you set **Old game folders** in Options, the manager remembers where each game is and does not ask again.
 
 Story characters have no fighter of their own in DOA4, so the manager asks which fighter should get them. They are listed with their original file names. You can rename them later.
 
