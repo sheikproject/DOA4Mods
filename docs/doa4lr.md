@@ -178,6 +178,8 @@ alpha_select    = 1
 | `keep_debris` | `1` keeps broken pieces of the stage on the floor |
 | `costume_tabs` | `0` shows all costumes in one list. If it is `1` or missing, each game has its own list |
 | `skip_intro` | `1` skips the intro movie |
+| `wet_fighters` | `1` makes fighters wet when they touch water. They look shiny and darker until they dry |
+| `dirty_fighters` | With `1`, each fall leaves some dirt on the clothes and bruises or scrapes on the skin. Water washes the dirt off. Fighters are clean again in the next match |
 | `costume_rows` | How many costumes the list shows at once, from 1 to 10 |
 | `versus_music` | Whose song plays in versus: `playlist`, `p1`, `p2` or `random` |
 | `trace` | `1` writes more details to `doa4mods_log.txt`. Only needed to find a problem |
