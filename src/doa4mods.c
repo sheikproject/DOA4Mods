@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.32"
+#define PLUGIN_VERSION  "1.33"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -1101,14 +1101,14 @@ static BOOL s_opt_tag_stages;  /* tag_all_stages = 1 */
  * plays the theme table 821E4388 (u32 per char id: 0x80000000 | the song's place in the
  * bank's cue names sorted by name); a song is kept by its cue name. */
 #define BGM_CHARS  25
-#define BGM_EXTRA  4                         /* main_menu, demo, training, gallery (after the characters) */
+#define BGM_EXTRA  5                         /* main_menu, demo, training, gallery, mods (after the characters) */
 #define BGM_SLOTS  (BGM_CHARS + BGM_EXTRA)
 #define BGM_ALL    (BGM_SLOTS + BGM_CHARS)   /* then the characters again: their remixes, which only play in The Crash Club */
 #define MAX_SONGS  512
 static const char *const BGM_KEY[BGM_ALL] = {
     "zack", "tina", "jannlee", "ein", "hayabusa", "kasumi", "genfu", "helena", "leon", "bass", "kokoro", "hayate",
     "leifang", "ayane", "eliot", "lamariposa", "alpha152", "tengu", "spartan458", "bradwong", "christie", "hitomi",
-    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training", "gallery",
+    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training", "gallery", "mods",
     "zack_remix", "tina_remix", "jannlee_remix", "ein_remix", "hayabusa_remix", "kasumi_remix", "genfu_remix", "helena_remix",
     "leon_remix", "bass_remix", "kokoro_remix", "hayate_remix", "leifang_remix", "ayane_remix", "eliot_remix", "lamariposa_remix",
     "alpha152_remix", "tengu_remix", "spartan458_remix", "bradwong_remix", "christie_remix", "hitomi_remix", "npc_remix",
@@ -1121,7 +1121,7 @@ static const DWORD BGM_SITE[] = {0x824A51CC, 0x824A52E4, 0x824A5A58, 0x824AE5FC,
 static const BYTE BGM_SITE_SLOT[] = {0, 0, 0, 0, 0, 0, 0, 1, 2};
 static const DWORD BGM_SITE_WORD[] = {0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F,
                                       0x6063000A, 0x616B0022};
-static const BYTE BGM_EXTRA_ID[BGM_EXTRA] = {0x1F, 0x0A, 0x22, 0x25};
+static const BYTE BGM_EXTRA_ID[BGM_EXTRA] = {0x1F, 0x0A, 0x22, 0x25, 0x20};
 static BYTE s_bgmSiteOk[sizeof BGM_SITE / 4];
 /* 0.85: the opening demos are scripts (pointer table 82C9F6C0): command 04150C77 + bgm id, the only three
  * in the game, all bgm_eat (0.84 patched only 8244F9D8, the log showed the demo still playing 8000000A) */
@@ -4739,6 +4739,18 @@ static DWORD Hook_ChrRequest(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD 
     if (s_sparks_on && (a & 0xFF) < 4 && G8(G_DRAWN_CHAR + (a & 0xFF) * 8) == ALPHA_CHAR &&
         ((b & 0xFF) != G8(G_LOAD_STATE + (a & 0xFF) * 0x2C + 3) || (c & 0xFF) != G8(G_LOAD_STATE + (a & 0xFF) * 0x2C + 4)))
         DetachSparks(a & 0xFF);
+#ifdef DOA4_RECOMP
+    /* the PC Recomp checks the number first and makes 0 of every added costume (its "load-request guard") */
+    {
+        DWORD p = a & 0xFF, chr = b & 0xFF, cos = c & 0xFF, r, ls = G_LOAD_STATE + p * 0x2C;
+        if (p < 4 && chr < NUM_CHARS && cos < MAX_COSTUMES && cos && s_modded[chr] && s_list[chr][cos * 4] && s_list[chr][cos * 4] != FILE_NONE) {
+            if (G8(ls + 3) == chr && G8(ls + 4) == cos) return 1;
+            r = ((Fn8)Tramp_ChrRequest)(a, b, c, d, e, f, g, h);
+            if (r && G8(ls + 3) == chr) G8(ls + 4) = (BYTE)cos;
+            return r;
+        }
+    }
+#endif
     return ((Fn8)Tramp_ChrRequest)(a, b, c, d, e, f, g, h);
 }
 
@@ -4808,9 +4820,13 @@ typedef DWORD (*PlayFn)(DWORD, DWORD, float);
 static DWORD s_lastPlayId = 0xFFFFFFFFu;
 static BOOL s_playHooked;
 static volatile DWORD s_selcmn, s_selcmnPasses;  /* where spSelcmn.xpr was read (the MUSIC label goes in) */
+static DWORD s_pageSong;         /* the song of MODS or GALLERY while it plays, 0 none */
+static BOOL s_songHold;          /* the model viewer is on: its screens keep that song */
 static DWORD Hook_PlaySound(DWORD id, DWORD a, float f)
 {
-    DWORD r = ((PlayFn)Tramp_PlaySound)(id, a, f);
+    DWORD r;
+    if (s_songHold && (id >> 28) == 8) id = s_pageSong;     /* (nothing happens when it plays already) */
+    r = ((PlayFn)Tramp_PlaySound)(id, a, f);
     if ((id >> 28) == 8 && id != s_lastPlayId) {
         s_lastPlayId = id;
         Log("music: game plays id %08X (%s) -> %08X", id, (id & 0xFFFF) < s_numSongs ? s_songs[id & 0xFFFF] : "?", r);

@@ -13,8 +13,9 @@ static char s_svHead[96];              /* the head to put on, "": as it is set, 
 static volatile DWORD s_svJob;         /* plugin thread: 1 open, 2 another head */
 static volatile DWORD s_svChr, s_svIdx, s_svSlot;
 static volatile BOOL s_svNew;          /* s_svIdx is another entry now */
-static BOOL s_svSpin, s_svWear, s_svFit;
+static BOOL s_svSpin, s_svWear, s_svFit, s_svSaid;
 static float s_svLook = 0.9f, s_svFeet;   /* the height in the middle of the screen, the floor */
+static float s_svMid, s_svTall;           /* the fighter the picture is made for: its middle and its height */
 static DWORD s_svAge, s_svUndrawn, s_svBase, s_svMat0, s_svLook0;
 static BOOL s_svHeld;                  /* s_svBase / s_svMat0 are set: entries to be taken back */
 
@@ -139,13 +140,14 @@ static void SvGo(void)
     s_svSlot = 0xFF;
     s_svUndrawn = 0;
     s_camYaw = s_camLift = 0, s_camZoom = 2.5f;
-    s_svLook = 0.9f, s_svFeet = 0, s_svFit = TRUE;
+    s_svLook = 0.9f, s_svFeet = 0, s_svFit = TRUE, s_svSaid = FALSE;
     SvTo(SV_GO);
     OptionsClose();
 }
 static void SvQuit(const char *why)
 {
     Log("mods: the viewer ended: %s", why);
+    PageSongEnd();
     s_menuBlock[s_svUser] = TRUE;
     s_sv = SV_OFF;
 }
@@ -175,7 +177,7 @@ static float SvStick(SHORT v)
 }
 
 /* 8231D750 has built the camera's view (G_VIEW) and projection: the height s_svLook goes to the middle of the
- * screen whatever the zoom. Once the fighter is there: how tall it stands (its bones' places, 83032938) and
+ * screen whatever the zoom. How tall the fighter stands (its bones' places, 83032938) and
  * how far away, for a first picture with all of it. */
 #define SV_BONES(p) (0x83032938 + (p) * 0x200)   /* 15 x 16 bytes, x y z in the game's metres */
 static void SvCamera(DWORD base)
@@ -185,20 +187,34 @@ static void SvCamera(DWORD base)
     const float mid = -0.03f;    /* a little under the middle: the name is above, the buttons below */
     float ay = t[0] * v[1] + t[2] * v[9] + v[13], az = t[0] * v[2] + t[2] * v[10] + v[14], k, d, a;
     a = mid - pr[9];
-    if (s_svFit && s_svSlot < 4 && s_svAge > 5 && G8(SV_REQ(s_svSlot) + 5) == 2 && !G8(SV_REQ(s_svSlot) + 6)) {
-        float lo = 1e9f, hi = -1e9f, z = az + t[1] * v[6];
+    if (s_svSlot < 4) {
+        /* Followed all the time: a fighter that has just loaded is not standing there yet, and the numbers are still
+         * the last one's. The floor of this screen is 1 metre up. */
+        float lo = 1e9f, hi = -1e9f, z = az + t[1] * v[6], tall, by;
+        BOOL there = G8(SV_REQ(s_svSlot) + 5) == 2 && !G8(SV_REQ(s_svSlot) + 6);
         DWORD i;
         for (i = 0; i < 15; i++) {
             float y = GF(SV_BONES(s_svSlot) + i * 16 + 4);
             if (y < lo) lo = y;
             if (y > hi) hi = y;
         }
-        if (!(hi - lo > 0.9f && hi - lo < 2.6f)) lo = 0.05f, hi = 1.6f;   /* not placed yet */
+        if (!(hi - lo > 0.9f && hi - lo < 2.6f && lo > 0.6f && lo < 1.8f)) lo = 1.1f, hi = 2.5f, there = FALSE;
         lo -= 0.1f, hi += 0.2f;   /* the soles, the hair */
-        s_svFeet = lo, s_svLook = (lo + hi) * 0.5f;
-        if (z > 0.3f && z < 50.0f && pr[5] > 0.5f) s_camZoom = Clamp((hi - lo) * pr[5] * 360.0f / (530.0f * z), 1.0f, 4.5f);
-        s_svFit = FALSE;
-        Log("mods: viewer camera: fighter %d to %d mm, %d mm away, zoom %d/1000", (int)(lo * 1000), (int)(hi * 1000), (int)(z * 1000), (int)(s_camZoom * 1000));
+        by = (lo + hi) * 0.5f - s_svMid, tall = hi - lo;
+        if (s_svFit) {
+            s_svLook = s_svMid = (lo + hi) * 0.5f, s_svTall = tall, s_svFeet = lo;
+            if (z > 0.3f && z < 50.0f && pr[5] > 0.5f) s_camZoom = Clamp(tall * pr[5] * 360.0f / (530.0f * z), 1.0f, 4.5f);
+            s_svFit = FALSE;
+        } else if (there && (by > 0.02f || by < -0.02f || tall - s_svTall > 0.03f || s_svTall - tall > 0.03f)) {
+            by *= 0.3f, tall = s_svTall + (tall - s_svTall) * 0.3f;
+            s_svMid += by, s_svLook += by, s_svFeet = lo;
+            s_camZoom = Clamp(s_camZoom * tall / s_svTall, 0.2f, 4.5f);
+            s_svTall = tall;
+        }
+        if (there && !s_svSaid) {
+            s_svSaid = TRUE;
+            Log("mods: viewer camera: fighter %d to %d mm, %d mm away, zoom %d/1000", (int)(lo * 1000), (int)(hi * 1000), (int)(z * 1000), (int)(s_camZoom * 1000));
+        }
     }
     k = 1.0f / s_camZoom;
     d = pr[5] * v[5] - a * v[6];
@@ -302,6 +318,7 @@ static void SvInput(DWORD user, XINPUT_GAMEPAD *pad)
             s_muFromMain = TRUE;
             s_muAnim = 0;
             s_muClosing = FALSE;
+            s_songHold = FALSE;
             ModsOpen();
         } else if (s_svAge > 600) SvQuit("could not return to the Mods page"), SvDrop();
     }

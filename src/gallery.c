@@ -41,7 +41,7 @@ static float s_glZoom, s_glX, s_glY;            /* 1 = the whole picture; its mi
 static volatile BOOL s_glNet;                   /* the page shows the pictures online */
 static BOOL s_glNow;                            /* what the thread has read */
 static const char *volatile s_glErr = "";
-static volatile int s_glUp, s_glUpPic;          /* the window: 1 asks, 2 sends, 3 says how it went */
+static volatile int s_glUp, s_glUpPic;          /* the window: 1 asks, 2 sends, 3 says how it went; 4 upload or remove, 5 asks, 6 removes */
 static char s_glUpText[2][100];
 
 LONG NTAPI NtQueryDirectoryFile(HANDLE, HANDLE, PVOID, PVOID, DM_IOSB *, void *, DWORD, DM_STRING *, DWORD);
@@ -279,6 +279,33 @@ static BOOL GlRead(DWORD i, DWORD *out, DWORD pitch, DWORD boxW, DWORD boxH, WOR
     return ok;
 }
 
+/* deletes picture i and takes it out of the list; FALSE: it is still there */
+static BOOL GlRemove(DWORD i)
+{
+    char path[GL_NAME + 16];
+    DWORD c, n = s_glN;
+    if (i >= n || s_glNow) return TRUE;
+    _snprintf(path, sizeof path, "Gallery\\%s", s_gl[i].name);
+    OsDelete(path);
+    if (OsExists(path)) OsDelete(path);         /* Xenia: the same name in the other folder */
+    if (OsExists(path)) {
+        Log("gallery: %s cannot be removed", s_gl[i].name);
+        return FALSE;
+    }
+    Log("gallery: %s removed", s_gl[i].name);
+    for (c = 0; c < GL_CELLS; c++) if ((s_glHas[c] & ~GL_BAD) > i) s_glHas[c] = 0;
+    s_glBigHas[0] = s_glBigHas[1] = 0;
+    if (n == 1) s_glView = FALSE;
+    if ((DWORD)s_glRow == n - 1 && s_glRow) s_glRow--;
+    s_glTop = s_glRow / GL_CELLS * GL_ROWS;
+    s_glZoom = 1, s_glX = s_glY = 0.5f;
+    __sync();
+    s_glN = n - 1;
+    memmove(s_gl + i, s_gl + i + 1, (n - 1 - i) * sizeof *s_gl);
+    memmove((void *)(s_glIn + i), (void *)(s_glIn + i + 1), n - 1 - i);
+    return TRUE;
+}
+
 /* the picture after i that is in the slideshow (i itself when it is the only one), -1: none */
 static int GlNext(int i, int n)
 {
@@ -409,6 +436,12 @@ static DWORD WINAPI GlThread(LPVOID none)
             GlUpload((DWORD)s_glUpPic);
             __lwsync();
             s_glUp = 3;
+        } else if (s_glUp == 6) {
+            BOOL ok = GlRemove((DWORD)s_glUpPic);
+            strcpy(s_glUpText[0], "The picture could not be removed.");
+            strcpy(s_glUpText[1], "Delete it from the folder DOA4Mods\\Gallery on your PC.");
+            __lwsync();
+            s_glUp = ok ? 0 : 3;
         } else if (s_glList != 1 || !GlWork()) Sleep(30);
     }
     s_glList = 0, s_glTilesOn = FALSE;
@@ -430,27 +463,19 @@ static void GalleryService(void)
 }
 
 /* ---- game thread */
-static void GlSong(DWORD id)
-{
-    if (s_playHooked) Hook_PlaySound(id, 0, 1.0f);
-    else if (CodeIs(0x82542038, 0x7D8802A6)) ((PlayFn)T(0x82542038))(id, 0, 1.0f);
-}
 static void GalleryOpen(void)
 {
-    int menu = MuNow(BGM_CHARS), own = MuNow(BGM_CHARS + 3);
     s_glView = s_glSlides = s_glHide = s_glNet = FALSE;
     s_glUp = 0;
     s_glRow = s_glTop = s_glMove = 0, s_glTiles = 0;
     memset(s_glAway, 0, sizeof s_glAway);
-    s_muResumeId = s_lastPlayId >> 28 == 8 ? s_lastPlayId : 0x80000000u | (DWORD)(menu >= 0 ? menu : 0x1F);
-    if (own >= 0 && (0x80000000u | (DWORD)own) != s_muResumeId) GlSong(0x80000000u | (DWORD)own), s_glSongOn = TRUE;
+    PageSong(BGM_CHARS + 3);
     __lwsync();
     s_glOpen = TRUE;
 }
-static void GalleryClose(void)      /* the menu's music again */
+static void GalleryClose(void)
 {
-    if (s_glSongOn) GlSong(s_muResumeId);
-    s_glSongOn = s_glOpen = FALSE;
+    s_glOpen = FALSE;
     if (s_glNetRun) s_netStop = TRUE;
 }
 
@@ -526,7 +551,8 @@ static void GlBigDraw(void)
         v[sizeof v - 1] = 0;
         GameText(76, 642, v, 0xFFFFD24A, 1.5f);
         if (s_gl) FitText(76, 670, GlLabel((DWORD)s_glRow), 390, 0xFFFFFFFF, 1.3f);
-        FootDraw(foot, 4, 1);
+        if (!s_glNet) GameText(76, 696, "Press BACK to upload or remove", 0xFFB8B8C8, 1.1f);
+        if (!s_glUp) FootDraw(foot, 4, 1);
     }
 }
 
@@ -588,12 +614,13 @@ static BOOL GlAny(void)
     return FALSE;
 }
 
-/* the window that asks before a picture is sent */
+/* the window for a picture: upload or remove */
 static void GlUpDraw(float t)
 {
     static const char *const ASK[4] = {"Upload this picture?", "Everybody who has doa4mods can see it after it is approved.",
         "Only upload your own pictures, and nothing for adults.", "Do not upload pictures with your name or other private things."};
-    static const Foot foot[2] = {{BASE_BTN_A, "Upload"}, {BASE_BTN_B, "Cancel"}}, done[1] = {{BASE_BTN_B, "Close"}}, stop[1] = {{BASE_BTN_B, "Stop"}};
+    static const Foot foot[2] = {{BASE_BTN_A, "Upload"}, {BASE_BTN_B, "Cancel"}}, done[1] = {{BASE_BTN_B, "Close"}}, stop[1] = {{BASE_BTN_B, "Stop"}},
+        which[3] = {{BASE_BTN_A, "Upload"}, {BASE_BTN_X, "Remove"}, {BASE_BTN_B, "Cancel"}}, yes[2] = {{BASE_BTN_A, "Remove"}, {BASE_BTN_B, "Cancel"}};
     int i, up = s_glUp;
     MenuBox(0, 0, 1280, 720, Fade(0xA0000000, t));
     MenuBox(236, 238, 808, 244, 0xFFFFD24A);
@@ -603,15 +630,22 @@ static void GlUpDraw(float t)
         if (s_gl) FitText(270, 300, GlLabel((DWORD)s_glUpPic), 740, 0xFFB8B8C8, 1.3f);
     } else if (up == 2) {
         Waiting(640, 340, "Uploading", 0xFFFFFFFF);
+    } else if (up == 6) {
+        Waiting(640, 340, "Removing", 0xFFFFFFFF);
+    } else if (up == 4 || up == 5) {
+        GameText(270, 262, up == 4 ? "What do you want to do with this picture?" : "Remove this picture?", 0xFFFFD24A, 1.8f);
+        if (s_gl) FitText(270, 300, GlLabel((DWORD)s_glUpPic), 740, 0xFFB8B8C8, 1.3f);
+        GameText(270, 354, up == 4 ? "A: Upload it to the online Gallery" : "The file is deleted. You cannot undo this.", 0xFFFFFFFF, 1.3f);
+        if (up == 4) GameText(270, 386, "X: Remove it from the Gallery", 0xFFFFFFFF, 1.3f);
     } else {
         for (i = 0; i < 2; i++) FitText(270, 300 + 50.0f * i, s_glUpText[i], 740, i ? 0xFFFFFFFF : 0xFFFFD24A, i ? 1.3f : 1.7f);
     }
-    FootDraw(up == 1 ? foot : up == 2 ? stop : done, up == 1 ? 2 : 1, t);
+    if (up != 6) FootDraw(up == 1 ? foot : up == 2 ? stop : up == 4 ? which : up == 5 ? yes : done, up == 4 ? 3 : up == 1 || up == 5 ? 2 : 1, t);
 }
 
 static void GalleryDraw(void)
 {
-    static const char START[] = "Press START to begin the slideshow.", SEND[] = "Press START to begin the slideshow, or BACK to upload this picture.";
+    static const char START[] = "Press START to begin the slideshow.", SEND[] = "Press START to begin the slideshow, or BACK to upload or remove this picture.", ONE[] = "Press BACK to upload or remove this picture.";
     static const char *const TAB[2] = {"My Pictures", "Online"};
     float t, sl;
     DWORD i, n = s_glList == 1 ? s_glN : 0, top = (DWORD)s_glTop * GL_COLS;
@@ -623,6 +657,7 @@ static void GalleryDraw(void)
     }
     if (s_glView && s_glList == 1) {
         GlBigDraw();
+        if (s_glUp) GlUpDraw(1);
         return;
     }
     t = (float)s_muAnim / MU_ANIM;
@@ -661,7 +696,10 @@ static void GalleryDraw(void)
             SprQuad(194, 14 - sl, 326, 0.72f, 0.72f, Fade(0xFFFFFFFF, t));
             SprQuad(195, 1220 + sl, 326, 0.72f, 0.72f, Fade(0xFFFFFFFF, t));
         }
-        if (GlAny()) BaseText(640 - BaseTextW(s_glNet ? START : SEND, 0.9f) * 0.5f, 611, s_glNet ? START : SEND, Fade(0xFFFFFFFF, t), 0.9f);
+        {
+            const char *say = GlAny() ? s_glNet ? START : SEND : s_glNet ? "" : ONE;
+            BaseText(640 - BaseTextW(say, 0.9f) * 0.5f, 611, say, Fade(0xFFFFFFFF, t), 0.9f);
+        }
     }
     {
         Foot foot[4] = {{BASE_BTN_A, "View"}, {BASE_BTN_X, ""}, {BASE_BTN_Y, ""}, {BASE_BTN_B, "Back"}};
@@ -704,7 +742,10 @@ static void GalleryInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad)
     if (s_glUp) {
         if (s_glUp == 1 && pressed & XINPUT_GAMEPAD_A) s_glUp = 2;
         else if (s_glUp == 2 && pressed & XINPUT_GAMEPAD_B && s_glNetRun) s_netStop = TRUE;
-        else if (s_glUp != 2 && pressed & (XINPUT_GAMEPAD_B | (s_glUp == 3 ? XINPUT_GAMEPAD_A : 0))) s_glUp = 0;
+        else if (s_glUp == 4 && pressed & XINPUT_GAMEPAD_A) s_glUp = 1;
+        else if (s_glUp == 4 && pressed & XINPUT_GAMEPAD_X) s_glUp = 5;
+        else if (s_glUp == 5 && pressed & XINPUT_GAMEPAD_A) s_glUp = 6;
+        else if (s_glUp != 2 && s_glUp != 6 && pressed & (XINPUT_GAMEPAD_B | (s_glUp == 3 ? XINPUT_GAMEPAD_A : 0))) s_glUp = 0;
         return;
     }
     if (s_glSlides) {
@@ -718,8 +759,12 @@ static void GalleryInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad)
         if (b & XINPUT_GAMEPAD_DPAD_RIGHT) x = 1;
         if (b & XINPUT_GAMEPAD_DPAD_UP) y = 1;
         if (b & XINPUT_GAMEPAD_DPAD_DOWN) y = -1;
-        if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+        if (pressed & XINPUT_GAMEPAD_B || (pressed & XINPUT_GAMEPAD_BACK && s_glNet)) {
             GlBack(i);
+            return;
+        }
+        if (pressed & XINPUT_GAMEPAD_BACK) {
+            s_glUpPic = i, s_glUp = 4;
             return;
         }
         if (pressed & XINPUT_GAMEPAD_Y) s_glHide = !s_glHide;
@@ -746,8 +791,8 @@ static void GalleryInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad)
         return;
     }
     if (!n) return;
-    if (pressed & XINPUT_GAMEPAD_BACK && !s_glNet && !(s_glHas[i % GL_CELLS] & GL_BAD)) {
-        s_glUpPic = i, s_glUp = 1;
+    if (pressed & XINPUT_GAMEPAD_BACK && !s_glNet) {
+        s_glUpPic = i, s_glUp = s_glHas[i % GL_CELLS] & GL_BAD ? 5 : 4;
         return;
     }
     if (pressed & XINPUT_GAMEPAD_START) {

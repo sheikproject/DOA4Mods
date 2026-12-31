@@ -26,8 +26,10 @@
  *   D-pad right  one frame of its animation (paused)
  *   D-pad up     physics on / off
  *   START        takes a picture (photo.c)
- *   both sticks  close */
+ *   both sticks  close
+ * 1.33: the Pause Menu has a Photo Mode entry as well (pause.c) */
 
+#define G_BODY_NODES  T(0x83032938)  /* + p * 0x200: places of 15 bones, 16 bytes each: 0 the waist, 1 the neck */
 #define G_FREEZE      T(0x82FCCC3F)  /* the game's freeze switch (hit-stop) */
 #define G_GAME_MODE   T(0x830318FB)
 #define G_GAME_MODE2  T(0x82FCC952)
@@ -84,67 +86,134 @@ static void ViewerForward(float *f)
 #define PM_ARROW   252
 #define PM_K       0.75f
 
-/* ---- Lens (0.95): the game's own camera lens, the one its Watch-mode snapshot uses.
- * 831013E8 nonzero makes the main render (824F4BF0) run the lens pass 824524A8 instead of the script
- * depth of field (and clears it after); the pass blurs from the aperture index 831013DC (f-number x10
- * table 82C3ADF0, 1.0 .. 22), the focal length the zoom gives (824F4140) and the focus distance
- * 830C55FC, which it measures itself at the centre of the screen while 831A60CC is 1 (autofocus).
- * The passes still need the post-effect switch, so Photo Mode keeps the script DOF byte 82C4D10C on. ---- */
-#define DOF_ON     0x82C4D10C
-#define LENS_REQ   0x831013E8
+/* ---- Lens (0.95; 1.33 works): the game's own camera lens, the one its Watch-mode snapshot uses.
+ * 82453430(0x270F, 1) asks for it (831A608C = 1 and the post-effect switch 8357A148 = 1); the main render does
+ * that at 824F4A50 while a snapshot is taken, Photo Mode right after it (82308A10 is the next call). The lens
+ * pass 824524A8 then blurs by the aperture index 831013DC (f-number x10, table 82C3ADF0), the focal length the
+ * zoom gives (824F4140) and the focus distance 830C55FC, which it measures itself at the centre of the screen
+ * while 831A60CC is 1. 831013E8, used before 1.33, is only a time stamp. ---- */
+#define LENS_ASK   0x82453430
+#define LENS_NEXT  0x82308A10
 #define LENS_AP    0x831013DC
 #define LENS_AF    0x831A60CC
 #define LENS_DIST  0x830C55FC
 #define LENS_FSTOP 0x82C3ADF0
 #define LENS_FOCAL 0x824F4140
-#define LENS_NAP   28
-enum { LN_DOF, LN_FOCUS, LN_DIST, LN_AP, LN_SEL, LN_FOCAL = LN_SEL, LN_ROWS };
+#define LENS_OWN   9            /* the table entry that holds the chosen f-number (f2.8 in the game) */
+#define LENS_NAP   12
+static const BYTE LENS_BLUR[LENS_NAP] = {160, 110, 80, 56, 40, 28, 20, 14, 10, 7, 4, 2};     /* f-number x10, weak to strong */
+enum { LN_DOF, LN_AP, LN_FOCUS, LN_DIST, LN_SEL, LN_FOCAL = LN_SEL, LN_ROWS };
 static BOOL s_dofOk, s_lensOpen, s_dofOn;
-static int s_lensRow, s_dofFocus, s_lensAp = 9, s_lensMm;   /* focus: 0 auto, 1 P1, 2 P2, 3 manual */
+static volatile BOOL s_lensAsk;
+static int s_lensRow, s_dofFocus, s_lensAp = 7, s_lensMm;   /* focus: 0 auto, 1 P1, 2 P2, 3 manual */
 static float s_dofDist = 4.0f;
 static DWORD s_dofSave[4];
-static BYTE s_dofSaveOn;
 
+static BOOL s_lensHook;
 static void DofSave(void)
 {
-    s_dofOk = g_build == BUILD_REV1 && CodeIs(0x824F4BFC, 0x4BF5D325) && CodeIs(0x824F4C04, 0x4BF5D8A5)
-        && CodeIs(LENS_FOCAL + 0x10, 0x3D608303) && G32(LENS_FSTOP + 36) == 28;
+    s_dofOk = s_lensHook && CodeIs(0x824F4BFC, 0x4BF5D325) && CodeIs(0x824F4C04, 0x4BF5D8A5)
+        && CodeIs(LENS_FOCAL + 0x10, 0x3D608303) && G32(LENS_FSTOP + LENS_OWN * 4) == 28;
     if (!s_dofOk) return;
     s_dofSave[0] = G32(LENS_AP), s_dofSave[1] = G32(LENS_AF), s_dofSave[2] = G32(LENS_DIST);
-    s_dofSaveOn = G8(DOF_ON);
 }
 
 static void DofRestore(void)
 {
     if (!s_dofOk) return;
     G32(LENS_AP) = s_dofSave[0], G32(LENS_AF) = s_dofSave[1], G32(LENS_DIST) = s_dofSave[2];
-    G8(DOF_ON) = s_dofSaveOn;
-    G32(LENS_REQ) = 0;
+    G32(LENS_FSTOP + LENS_OWN * 4) = 28;
+}
+
+__declspec(naked) static void Tramp_LensNext(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 210   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+/* 82308A10, called by the main render right after its own question for the lens */
+static DWORD Hook_LensNext(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
+{
+    if (s_viewOpen && s_lensAsk && !G32(0x83036354)) ((void (*)(int, int))LENS_ASK)(0x270F, 1);
+    return ((Fn8)Tramp_LensNext)(a, b, c, d, e, f, g, h);
+}
+
+/* the middle of a fighter's head: from the waist past the neck */
+static BOOL HeadPlace(DWORD p, float *h)
+{
+    const volatile float *n = (const volatile float *)(G_BODY_NODES + p * 0x200), *pos = (const volatile float *)(G_FIGHTER_SETUP + p * 0x9C + FS_POS);
+    float far2 = 0;
+    DWORD k;
+    for (k = 0; k < 3; k++) h[k] = n[4 + k] + (n[4 + k] - n[k]) * 0.6f, far2 += (h[k] - pos[k]) * (h[k] - pos[k]);
+    return far2 < 16;
 }
 
 /* game thread, every Photo Mode frame */
 static void DofFrame(void)
 {
+    BOOL af;
     if (!s_dofOk) return;
     s_lensMm = ((int (*)(void))LENS_FOCAL)();
     if (s_dofFocus == 0) {
         s_dofDist = *(volatile float *)LENS_DIST;       /* show what the autofocus found */
     } else if (s_dofFocus < 3 && ViewerFighterOk((DWORD)(s_dofFocus - 1))) {
         volatile float *pos = (volatile float *)(G_FIGHTER_SETUP + (s_dofFocus - 1) * 0x9C + FS_POS);
-        float f[3], d;
+        float f[3], h[3], d;
         ViewerForward(f);
         d = (pos[0] - s_fcEye[0]) * f[0] + (pos[1] + 1.2f - s_fcEye[1]) * f[1] + (pos[2] - s_fcEye[2]) * f[2];
+        if (HeadPlace((DWORD)(s_dofFocus - 1), h)) d = (h[0] - s_fcEye[0]) * f[0] + (h[1] - s_fcEye[1]) * f[1] + (h[2] - s_fcEye[2]) * f[2];
         s_dofDist = d < 0.3f ? 0.3f : d;
     }
-    if (!s_dofOn) {
-        G8(DOF_ON) = s_dofSaveOn;
-        return;
+    af = FALSE;
+    if (s_dofOn && !s_dofFocus) {
+        /* Auto: the fighter nearest to the middle of the picture. The game's own autofocus takes what is in the very middle,
+         * often the wall between the two, so it is only used for a picture without fighters. */
+        float h[3], f[3], best = 0.6f, d = 0;
+        DWORD p;
+        ViewerForward(f);
+        for (p = 0; p < 2; p++) {
+            float to, off;
+            if (!ViewerFighterOk(p) || !HeadPlace(p, h)) continue;
+            h[0] -= s_fcEye[0], h[1] -= s_fcEye[1], h[2] -= s_fcEye[2];
+            to = h[0] * f[0] + h[1] * f[1] + h[2] * f[2];
+            if (to < 0.3f) continue;      /* beside the camera or behind it */
+            off = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]) / (to * to) - 1;
+            if (off < best) best = off, d = to;
+        }
+        if (d > 0) s_dofDist = *(volatile float *)LENS_DIST = s_lensAsk ? s_dofDist + (d - s_dofDist) * 0.2f : d;
+        else af = TRUE;
     }
-    G32(LENS_AP) = (DWORD)s_lensAp;
-    G32(LENS_AF) = s_dofFocus == 0;
+    s_lensAsk = s_dofOn;
+    if (!s_dofOn) return;
+    G32(LENS_FSTOP + LENS_OWN * 4) = LENS_BLUR[s_lensAp];
+    G32(LENS_AP) = LENS_OWN;
+    G32(LENS_AF) = af;
     if (s_dofFocus) *(volatile float *)LENS_DIST = s_dofDist;
-    G8(DOF_ON) = 1;
-    G32(LENS_REQ) = 1;
 }
 
 /* B opens / closes the lens panel; while open the D-pad is its own */
@@ -162,14 +231,14 @@ static void LensInput(WORD b, WORD pressed)
     switch (s_lensRow) {
     case LN_DOF: if (pressed & lr) s_dofOn = !s_dofOn; break;
     case LN_FOCUS: if (pressed & lr) s_dofFocus = (s_dofFocus + 4 + dir) % 4; break;
-    case LN_DIST: s_dofFocus = 3; s_dofDist = Clamp(s_dofDist + dir * (s_dofDist < 5 ? 0.05f : 0.2f), 0.3f, 60.0f); break;
+    case LN_DIST: s_dofFocus = 3, s_dofDist = Clamp(s_dofDist + dir * (s_dofDist < 5 ? 0.05f : 0.2f), 0.3f, 60.0f); break;
     case LN_AP: if (pressed & lr || !(held & 7)) s_lensAp = s_lensAp + dir < 0 ? 0 : s_lensAp + dir >= LENS_NAP ? LENS_NAP - 1 : s_lensAp + dir; break;
     }
 }
 
 static void LensDraw(void)
 {
-    static const char *const lab[LN_ROWS] = {"Depth of Field", "Focus", "Distance", "Aperture", "Focal Length"};
+    static const char *const lab[LN_ROWS] = {"Depth of Field", "Blur", "Focus", "Distance", "Focal Length"};
     static const char *const foc[4] = {"Auto", "P1", "P2", "Manual"};
     char v[32];
     int i, n;
@@ -181,7 +250,7 @@ static void LensDraw(void)
         if (!s_dofOk) _snprintf(v, sizeof v, "-");
         else if (i == LN_DOF) _snprintf(v, sizeof v, s_dofOn ? "On" : "Off");
         else if (i == LN_FOCUS) _snprintf(v, sizeof v, "%s", foc[s_dofFocus & 3]);
-        else if (i == LN_AP) n = (int)G32(LENS_FSTOP + s_lensAp * 4), _snprintf(v, sizeof v, "f%d.%d", n / 10, n % 10);
+        else if (i == LN_AP) n = LENS_BLUR[s_lensAp], _snprintf(v, sizeof v, "%d   f%d.%d", s_lensAp + 1, n / 10, n % 10);
         else if (i == LN_FOCAL) _snprintf(v, sizeof v, "%d mm", s_lensMm);
         else n = (int)(s_dofDist * 100 + 0.5f), _snprintf(v, sizeof v, "%d.%02d", n / 100, n % 100);
         v[sizeof v - 1] = 0;
@@ -212,12 +281,15 @@ static void LensDraw(void)
 #define FACE_W     0x2F030002
 #define MOT_W      0x396BA450
 #define PROG_W     0x896B683A
-enum { PS_FACE, PS_BANK, PS_MOTION, PS_LOOP, PS_ROWS };
+#define HAND_SET   0x82372370      /* hand request (player, side, pose, blend) */
+#define HAND_ST(slot, side) (0x8302E828 + ((slot) * 2 + (side)) * 0xB0)
+enum { PS_FACE, PS_HANDL, PS_HANDR, PS_BANK, PS_MOTION, PS_LOOP, PS_ROWS };
 static const WORD FACE_CODE[] = {0, 1, 4, 5, 6, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009};
 #define FACE_N (sizeof FACE_CODE / sizeof FACE_CODE[0])
 static BOOL s_poseOpen, s_poseOk, s_loop;
-static int s_poseRow, s_face[2], s_faceSend[2], s_motBank, s_motIdx[2] = {1, 1}, s_motSel = -1;
-static DWORD s_motHeld, s_loopId = 0xFFFF, s_loopP, s_faceCalls, s_diagT, s_moveLog;
+static int s_poseRow, s_face[2], s_faceSend[2], s_hand[2][2], s_handSend[2][2], s_motBank, s_motIdx[2] = {1, 1}, s_motSel = -1;
+static DWORD s_motHeld, s_loopId = 0xFFFF, s_loopP;
+static volatile DWORD s_moveAsk[2];     /* a move to start + 1 */
 
 static DWORD *MotTable(DWORD p, int bank, DWORD *count)
 {
@@ -267,7 +339,7 @@ static void PoseCheck(void)
         && CodeIs(MOT_PROG + 4, PROG_W) && G32(0x82CE86F8) == 8 && G32(0x82CE88F0) == 10
         && CodeIs(MOVE_START, 0x7D8802A6) && CodeIs(MOVE_START + 0x1C, 0x1F5E009C)
         && CodeIs(FACE_UPD + 0x10, 0x9421FF90) && CodeIs(0x82354DF8, 0x9949C8DF)
-;
+        && CodeIs(HAND_SET, 0x7D8802A6) && CodeIs(HAND_SET + 8, 0x2F030002);
 }
 
 __declspec(naked) static void Tramp_FaceUpd(void)
@@ -300,18 +372,44 @@ __declspec(naked) static void Tramp_FaceUpd(void)
 }
 
 /* 82371DC0: the face driver stands while the game is frozen (its copy 82FCC8DF of the switch).
- * In Photo Mode it runs when a face is picked or a fighter plays; a picked face is asked for
- * right here, in the frame the driver reads it, and again every frame so it holds. */
+ * In Photo Mode it runs when a face or a hand is picked or a fighter plays; what was picked is asked for
+ * right here, in the frame the driver reads it, whenever the fighter shows something else (a motion has its own). */
+/* the hand poses the fighter has: list of {pose, key} at +0x8C, count at +0x90; 0 = none picked */
+/* side 0 is the right hand, 1 the left one */
+static int HandPose(DWORD p, int side, int i)
+{
+    DWORD st = HAND_ST(G8(SETUP2 + p * 0x9C + 0x21), side), list = G32(st + 0x8C);
+    return i > 0 && i <= (int)G32(st + 0x90) && list && MmIsAddressValid((void *)list) ? (signed char)G8(list + (i - 1) * 2) : -1;
+}
+
+static BOOL PoseAsk(DWORD p)
+{
+    DWORD slot = G8(SETUP2 + p * 0x9C + 0x21), f = 0x8302BC98 + slot * 0x244, code;
+    int k;
+    BOOL run = s_viewPlay[p] || s_viewStep[p];
+    if (s_face[p] || s_faceSend[p]) {
+        code = FACE_CODE[s_face[p]];
+        if (G32(f + 4) != code) ((void (*)(DWORD, DWORD, int))FACE_SET)(p, code, 6);
+        if (s_face[p]) G32(f + 0x21C) = 0x3C;       /* how long the game keeps it */
+        run = TRUE;
+    }
+    for (k = 0; k < 2; k++) {
+        int pose = s_hand[p][k] ? HandPose(p, k, s_hand[p][k]) : 0;
+        if (pose < 0 || (!s_hand[p][k] && !s_handSend[p][k])) continue;
+        if (s_hand[p][k] ? G32(HAND_ST(slot, k) + 4) != (DWORD)pose : s_handSend[p][k] == 20)
+            ((void (*)(DWORD, int, int, int))HAND_SET)(p, k, pose, 6);
+        run = TRUE;
+    }
+    return run;
+}
+
 static DWORD Hook_FaceUpd(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
     DWORD r, p;
     BYTE was, wasf;
     if (!s_viewOpen || !s_poseOk) return ((Fn8)Tramp_FaceUpd)(a, b, c, d, e, f, g, h);
-    s_faceCalls++;
-    for (p = 0; p < 2; p++)
-        if (s_face[p] && ViewerFighterOk(p)) ((void (*)(DWORD, DWORD, int))FACE_SET)(p, FACE_CODE[s_face[p]], 6);
-    if (!(s_face[0] || s_face[1] || s_viewPlay[0] || s_viewPlay[1] || s_faceSend[0] || s_faceSend[1]))
-        return ((Fn8)Tramp_FaceUpd)(a, b, c, d, e, f, g, h);
+    for (p = 0; p < 2 && !(ViewerFighterOk(p) && G8(SETUP2 + p * 0x9C + 0x21) == (BYTE)b); p++) {}
+    if (p > 1 || !PoseAsk(p)) return ((Fn8)Tramp_FaceUpd)(a, b, c, d, e, f, g, h);
     was = G8(G_FREEZE), wasf = G8(FACE_FRZ);
     G8(G_FREEZE) = 0, G8(FACE_FRZ) = 0;
     r = ((Fn8)Tramp_FaceUpd)(a, b, c, d, e, f, g, h);
@@ -319,41 +417,33 @@ static DWORD Hook_FaceUpd(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, 
     return r;
 }
 
-/* the motion start 824140B8 (it saves the id at 830BA450 + p * 2); the paused fighter runs one step */
+/* a move starts in the next step of the fighter (Hook_PoseStep) */
 static void MoveRequest(DWORD p, DWORD id)
 {
-    ((void (*)(DWORD, DWORD))MOT_START)(p, id);
+    s_moveAsk[p] = id + 1;
     s_viewStep[p] = 1;
 }
 
-/* 0.97 diagnostics: what the game holds for the Photo Mode fighter (logged once a second
- * while a face is picked, and for 8 frames after a move request) */
-static void PoseDiag(void)
+/* right before the motion step 82415FA8: setup +0x30 = the move, +0x40 = 1 makes the step start it with its script
+ * (8240AFB8), which moves the hands, the face and the mouth. Set earlier, the standing fight logic takes it back */
+static void MoveStart(DWORD p)
 {
-    DWORD p = s_viewFighter, s = SETUP2 + p * 0x9C, slot = G8(s + 0x21), f = 0x8302BC98 + slot * 0x244;
-    if (s_moveLog) {
-        s_moveLog--;
-        Log("pose diag move: p%u +30 %04X +40 %u motion %04X script pc %08X freeze %u step %u play %u", p,
-            G16(s + 0x30), G8(s + 0x40), G16(0x830BA2F8 + p * 2), G32(0x830BB60C + p * 4), G8(G_FREEZE),
-            s_viewStep[p], s_viewPlay[p]);
-    }
-    if (++s_diagT < 60) return;
-    s_diagT = 0;
-    if (0 && s_face[p])
-        Log("pose diag face: p%u slot %u code %X | stamp %08X frame %08X code %X pend %u hold %d | 8DE %02X 8DF %u | upd calls %u",
-            p, slot, FACE_CODE[s_face[p]], G32(f), G32(0x830369F0), G32(f + 4), G32(f + 0xC), (int)G32(f + 0x21C),
-            G8(0x82FCC8DE), G8(FACE_FRZ), s_faceCalls);
-    s_faceCalls = 0;
+    DWORD id = s_moveAsk[p] - 1, s = SETUP2 + p * 0x9C;
+    s_moveAsk[p] = 0;
+    if (MoveScript(p, id)) G16(s + 0x30) = (WORD)id, G8(s + 0x40) = 1;
+    else ((void (*)(DWORD, DWORD))MOT_START)(p, id);
 }
 
 /* game thread, every Photo Mode frame */
 static void PoseFrame(void)
 {
-    DWORD p = s_viewFighter;
+    DWORD p = s_viewFighter, k;
     if (!s_poseOk) return;
-    PoseDiag();
-    if (s_faceSend[0]) s_faceSend[0]--;
-    if (s_faceSend[1]) s_faceSend[1]--;
+    for (k = 0; k < 2; k++) {
+        if (s_faceSend[k]) s_faceSend[k]--;
+        if (s_handSend[k][0]) s_handSend[k][0]--;
+        if (s_handSend[k][1]) s_handSend[k][1]--;
+    }
     if (s_motSel >= 0 && !s_motHeld) {          /* start the picked move once the D-pad is let go */
         DWORD n, *t = MotTable(p, s_motBank, &n), id = (DWORD)s_motSel | (s_motBank ? 0x2000 : 0);
         DWORD cn, *ct = MotTable(p, 1, &cn);
@@ -361,9 +451,8 @@ static void PoseFrame(void)
         if (!s_motBank && G16(SETUP2 + p * 0x9C + 0x30) >= 0x2000 && (!ct || (DWORD)s_motSel >= cn))
             t = NULL;
         if (t && (DWORD)s_motSel < n && t[s_motSel] != t[0]) {
-            Log("pose: move %04X for p%u, script %08X, was %04X", id, p, MoveScript(p, id), G16(SETUP2 + p * 0x9C + 0x30));
             MoveRequest(p, id);
-            s_loopId = id, s_loopP = p, s_moveLog = 8;
+            s_loopId = id, s_loopP = p;
         }
         s_motSel = -1;
     } else if (s_loop && s_loopId != 0xFFFF && ViewerFighterOk(s_loopP) &&
@@ -385,7 +474,12 @@ static void PoseInput(WORD b, WORD pressed)
     if (!step || !s_poseOk) return;
     if (s_poseRow == PS_FACE) {
         s_face[p] = (s_face[p] + FACE_N + dir) % FACE_N;
-        s_faceSend[p] = 2, s_diagT = 59;
+        s_faceSend[p] = 21;
+    } else if (s_poseRow == PS_HANDL || s_poseRow == PS_HANDR) {
+        int side = s_poseRow == PS_HANDL, n = (int)G32(HAND_ST(G8(SETUP2 + p * 0x9C + 0x21), side) + 0x90) + 1;
+        if (n < 1 || n > 64) n = 1;
+        s_hand[p][side] = (s_hand[p][side] + n + dir) % n;
+        s_handSend[p][side] = 21;
     } else if (s_poseRow == PS_BANK) {
         if (pressed & lr) s_motBank ^= 1, s_motIdx[0] = s_motIdx[1] = 1;
     } else if (s_poseRow == PS_LOOP) {
@@ -399,9 +493,9 @@ static void PoseInput(WORD b, WORD pressed)
 
 static void PoseDraw(void)
 {
-    static const char *const lab[PS_ROWS] = {"Expression", "Motions", "Motion", "Loop"};
+    static const char *const lab[PS_ROWS] = {"Expression", "Left Hand", "Right Hand", "Motions", "Motion", "Loop"};
     char v[32];
-    int i, p = (int)s_viewFighter;
+    int i, n, p = (int)s_viewFighter;
     float x = 860, y = 92;
     GameBox(x - 20, y - 12, 400, 24 + PS_ROWS * 32 + 8, 0xC0);
     for (i = 0; i < PS_ROWS; i++) {
@@ -410,6 +504,10 @@ static void PoseDraw(void)
         if (!s_poseOk) _snprintf(v, sizeof v, "-");
         else if (i == PS_FACE) {
             if (s_face[p]) _snprintf(v, sizeof v, "Face %d", s_face[p]);
+            else _snprintf(v, sizeof v, "Default");
+        } else if (i == PS_HANDL || i == PS_HANDR) {
+            n = s_hand[p][i == PS_HANDL];
+            if (n) _snprintf(v, sizeof v, "Hand %d", n);
             else _snprintf(v, sizeof v, "Default");
         } else if (i == PS_BANK) _snprintf(v, sizeof v, s_motBank ? "Common" : "Character");
         else if (i == PS_LOOP) _snprintf(v, sizeof v, s_loop ? "On" : "Off");
@@ -429,6 +527,8 @@ static void ViewerOpen(DWORD user)
     s_viewOpen = TRUE;
     s_lensOpen = s_poseOpen = FALSE;
     s_face[0] = s_face[1] = s_faceSend[0] = s_faceSend[1] = 0;
+    memset(s_hand, 0, sizeof s_hand), memset(s_handSend, 0, sizeof s_handSend);
+    s_moveAsk[0] = s_moveAsk[1] = 0;
     s_motSel = -1, s_loopId = 0xFFFF;
     PoseCheck();
     Log("pose: panel %s", s_poseOk ? "on" : "off (code differs)");
@@ -456,6 +556,7 @@ static void ViewerOpen(DWORD user)
 static void ViewerClose(void)
 {
     DofRestore();
+    s_lensAsk = FALSE;
     s_viewOpen = FALSE;
     ViewerCloth(FALSE);
     G8(G_FREEZE) = 0;
@@ -467,6 +568,7 @@ static float Stick(short v) { return (v > 8000 || v < -8000) ? (float)v / 32768.
 
 /* game thread, once per pad per frame (from MenuInput); TRUE when the viewer has the pads */
 static void HeadFree(DWORD p);
+static BOOL PauseAsked(DWORD user);
 static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
 {
     WORD b = pad->wButtons, pressed = (WORD)(b & ~s_viewPrev[user]);
@@ -474,6 +576,7 @@ static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
     BOOL combo = (b & both) == both && (pressed & both);
     s_viewPrev[user] = b;
     if (!s_viewOpen) {
+        combo = combo || PauseAsked(user);
         if (!s_on_select && !s_menuOpen && combo && !s_fontFailed && ViewerFighterOk(0)) ViewerOpen(user);
         return s_viewOpen;
     }
@@ -599,6 +702,7 @@ static DWORD Hook_PoseStep(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f,
         BYTE was = G8(G_FREEZE);
         s_viewStep[p] = 0;
         HeadFree(p);
+        if (s_moveAsk[p]) MoveStart(p);
         G8(G_FREEZE) = 0;
         ((Fn8)T(0x82415FA8))(p, 0, 0, 0, 0, 0, 0, 0);
         G8(G_FREEZE) = was;

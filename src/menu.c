@@ -150,7 +150,6 @@ static void SvDraw(void);
 static void SvCamera(DWORD base);
 static void SvInstall(void);
 static volatile BOOL s_glOpen;         /* 1.32: the GALLERY page (gallery.c), the same way */
-static BOOL s_glSongOn;                /* its own music plays */
 static BOOL s_mdOpen;                  /* 0.99: the MODS page (mods_page.c); it opens, slides and closes like the music page */
 static BOOL s_upOpen;                  /* 1.9: the update window (update.c) */
 static void UpdDraw(void);
@@ -568,14 +567,14 @@ static void MatDraw(void)
 }
 
 /* the characters the music page lists (the select screen's ones; 22 = NPCs left out) */
-static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28,  /* 25-28: menu, demo, training, gallery; 23 (a Kasumi copy) isn't a fighter */
-    29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 53};  /* the remixes of The Crash Club */
+static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 29,  /* 25-29: menu, demo, training, gallery, mods; 23 (a Kasumi copy) isn't a fighter */
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 54};  /* the remixes of The Crash Club */
 #define MU_NCHARS (sizeof MU_CHARS)
 #define MU_ROWS   16
 static const char *const MU_NAME[BGM_ALL] = {
     "Zack", "Tina", "Jann Lee", "Ein", "Hayabusa", "Kasumi", "Gen Fu", "Helena", "Leon", "Bass", "Kokoro", "Hayate",
     "Lei Fang", "Ayane", "Eliot", "La Mariposa", "Alpha-152", "Tengu", "Spartan-458", "Brad Wong", "Christie",
-    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training", "Gallery",
+    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training", "Gallery", "Mods",
     "Zack: Remix", "Tina: Remix", "Jann Lee: Remix", "Ein: Remix", "Hayabusa: Remix", "Kasumi: Remix",
     "Gen Fu: Remix", "Helena: Remix", "Leon: Remix", "Bass: Remix", "Kokoro: Remix", "Hayate: Remix",
     "Lei Fang: Remix", "Ayane: Remix", "Eliot: Remix", "La Mariposa: Remix", "Alpha-152: Remix", "Tengu: Remix",
@@ -616,6 +615,29 @@ static int MuStep(int cur, int dir)
 static void MuPlay(DWORD id)
 {
     if (s_playHooked) Hook_PlaySound(id, 0, 1.0f);
+}
+
+/* the song of MODS and GALLERY while they are open, then the menu's again */
+static void GlSong(DWORD id)
+{
+    if (s_playHooked) Hook_PlaySound(id, 0, 1.0f);
+    else if (CodeIs(0x82542038, 0x7D8802A6)) ((PlayFn)T(0x82542038))(id, 0, 1.0f);
+}
+
+static void PageSong(int slot)
+{
+    int menu = MuNow(BGM_CHARS), own = MuNow(slot);
+    if (s_pageSong) return;     /* back from the model viewer */
+    s_muResumeId = s_lastPlayId >> 28 == 8 ? s_lastPlayId : 0x80000000u | (DWORD)(menu >= 0 ? menu : 0x1F);
+    s_pageSong = own >= 0 && (0x80000000u | (DWORD)own) != s_muResumeId ? 0x80000000u | (DWORD)own : 0;
+    if (s_pageSong) GlSong(s_pageSong);
+}
+
+static void PageSongEnd(void)
+{
+    s_songHold = FALSE;
+    if (s_pageSong) GlSong(s_muResumeId);
+    s_pageSong = 0;
 }
 
 static void MuStopPreview(void)
@@ -1312,6 +1334,7 @@ static void EditorAddSlot(void)
 #define MM_ID_MODS  15          /* 0.99 */
 #define MM_ID_GALLERY 16        /* 1.32 */
 #define MM_OWN      3
+#include "pause.c"
 static DWORD s_mmItems[(14 + MM_OWN) * 7];
 static WORD s_mmRects[108 * 6];  /* 98 MUSIC label, 99 title, 100 small title, 101 MODS label, 102, 103, 104 GALLERY label, 105, 106, 107 the small titles' square */
 static DWORD s_mmMsgBuf[8 + 8 * MM_OWN];
@@ -1601,6 +1624,8 @@ static void OptionsClose(void)
     s_optOpen = FALSE;
     s_muFromMain = FALSE;
     s_muClosing = FALSE;
+    if (s_sv && s_pageSong && s_playHooked) s_songHold = TRUE;     /* to the model viewer: the song goes on */
+    else if (s_mdOpen || s_glOpen) PageSongEnd();
     if (s_muOpen) MuStopPreview();
     if (s_glOpen) GalleryClose();
     s_muOpen = FALSE;
@@ -1706,7 +1731,7 @@ static void OptionsChange(int dir)
  * 1.20: 14 rows do not fit at the game's 26 lines a row, the last two were under the description: this page
  * uses less (1.32: 19 for 16 rows). Boxes: +0xC of the page's record 82C7A5C8; labels: mulli r11,r31,26 at 823A16C0; values: addi
  * r25,r25,26 at 823A1A38. The last two are shared with the other pages, so they are
- * smaller only while this page draws (SetPitch).
+ * smaller only while this page draws (s_setPitch, read by the two stubs of SetPitchInstall).
  * 825208D8(value, item id - 1) from the page draw 823A3200. The plugin's rows get item ids 1..7
  * (nothing in the page acts on them) and their value text while the page draws. */
 #define SET_FIRST   2                       /* System Voice, Your Age, then the plugin's rows */
@@ -1720,11 +1745,24 @@ static volatile LONG s_setPressed;
 static volatile LONG s_setDrawing;
 #define SET_PITCH   19
 #define SET_PAGE_KIND 12                    /* 825208D8 gives this page's labels for it, so no row can have it (item id 13) */
-/* n = lines a row. Only the game's draw thread runs this code (a branch cannot reach the plugin: 1.20 crashed) */
-static void SetPitch(DWORD n)
+#define SET_STUB 0x8288E840                 /* in the unused function 8288E558, between the look stubs and APART_REV1 */
+static volatile DWORD s_setPitch = 26;      /* lines a row; only the game's draw thread uses it */
+/* 1.33: the two places read s_setPitch. Before, their code was changed for each picture: Xenia keeps the first
+ * version of code it has run, so the text stayed at 26 lines and missed the boxes */
+static void SetPitchInstall(void)
 {
-    WriteCode(0x823A16C0, 0x1D7F0000 | n);
-    WriteCode(0x823A1A38, 0x3B390000 | n);
+    DWORD w[8], k, v = (DWORD)&s_setPitch;
+    w[0] = 0x3D600000 | (((v + 0x8000) >> 16) & 0xFFFF);  /* lis r11 */
+    w[1] = 0x816B0000 | (v & 0xFFFF);                     /* lwz r11 */
+    w[2] = 0x7D7F59D6;                                    /* mullw r11, r31, r11 */
+    w[3] = Branch(SET_STUB + 12, 0x823A16C4);
+    w[4] = 0x3D800000 | (((v + 0x8000) >> 16) & 0xFFFF);  /* lis r12 */
+    w[5] = 0x818C0000 | (v & 0xFFFF);                     /* lwz r12 */
+    w[6] = 0x7F396214;                                    /* add r25, r25, r12 */
+    w[7] = Branch(SET_STUB + 28, 0x823A1A3C);
+    for (k = 0; k < 8; k++) WriteCode(SET_STUB + k * 4, w[k]);
+    WriteCode(0x823A16C0, Branch(0x823A16C0, SET_STUB));
+    WriteCode(0x823A1A38, Branch(0x823A1A38, SET_STUB + 16));
 }
 static DWORD s_setLastTick;
 static WCHAR s_setNum[4];
@@ -1900,9 +1938,9 @@ static DWORD Hook_SetDraw(DWORD obj, DWORD state)
 {
     DWORD r;
     InterlockedIncrement(&s_setDrawing);
-    SetPitch(SET_PITCH);
+    s_setPitch = SET_PITCH;
     r = ((SetDrawFn)Tramp_SetDraw)(obj, state);
-    SetPitch(26);
+    s_setPitch = 26;
     InterlockedDecrement(&s_setDrawing);
     return r;
 }
@@ -2033,6 +2071,7 @@ static void SettingsInstall(void)
               CodeIs(0x825208D8, 0x7D8802A6) && CodeIs(0x823A3200, 0x7D8802A6) && CodeIs(0x8251E1C8, 0x7D8802A6) &&
               G32(0x82C34FC8) == 0x18 && G32(0x82C34FD8) == 0x1D &&
               CodeIs(0x823A16C0, 0x1D7F001A) && CodeIs(0x823A1A38, 0x3B39001A) &&
+              CodeIs(SET_STUB, 0x40820008) && CodeIs(SET_STUB + 28, 0x7FC3F378) &&
               G32(0x82C7A5C8) == 13 && G16(0x82C7A5D4) == 26;
     for (k = 0; k < 10 && ok; k++) ok = CodeIs(0x823A2538 + k * 4, desc_old[k]);
     if (!ok) {
@@ -2066,6 +2105,7 @@ static void SettingsInstall(void)
     WriteCode(0x823A2544, 0x548B103A);
     WriteCode(0x823A2548, 0x7F4B182E);
     for (k = 0; k < 5; k++) WriteCode(0x823A254C + k * 4, 0x60000000);
+    SetPitchInstall();
     G16(0x82C7A5D4) = SET_PITCH;
     c = (DWORD)Pad_SetCount;
     G32(0x82520E00) = c;
@@ -2075,7 +2115,7 @@ static void SettingsInstall(void)
 }
 
 /* game thread: TRUE when the options panel has the pads. Hold BACK and press LB to open */
-static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
+static BOOL OptionsPad(DWORD user, XINPUT_GAMEPAD *pad)
 {
     static WORD prev[4];
     WORD b = pad->wButtons, pressed;
@@ -2193,6 +2233,8 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
     OptionsClose();
     return TRUE;
 }
+
+static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad);
 
 /* the game's character select screen runs: its record (821B4E40) is the scene manager's current one. s_on_select alone is
  * not enough: whoever backs out to the main menu reads no file that ends it, and LB / RB opened the editors there */
@@ -2508,6 +2550,41 @@ static BOOL WriteWhole(const char *name, const void *data, DWORD size)
 #include "mods_page.c"
 #pragma optimize("s", on)   /* small: a menu, and writing the settings */
 #include "tabs.c"
+
+/* what the open page shows, to know when a button did something */
+static DWORD PageMark(void)
+{
+    DWORD m = 0;
+#define MARK(v) m = m * 31 + (DWORD)(v)
+    if (s_muOpen) MARK(s_muChar), MARK(s_muFocus), MARK(s_muFocus ? s_muSong : 0), MARK(s_bgmPick[MU_CHARS[s_muChar]]), MARK(s_muPlaying);
+    if (s_mdOpen) MARK(s_mdTab), MARK(s_mdRow[0]), MARK(s_mdRow[1]), MARK(s_mdFocus), MARK(s_mdFileRow), MARK(s_mdSure), MARK(s_mdShots),
+                  MARK(s_mdShot), MARK(s_vwOpen), MARK(s_mdWho), MARK(s_hdRow);
+    if (s_glOpen) MARK(s_glRow), MARK(s_glView), MARK(s_glSlides), MARK(s_glNet), MARK(s_glUp), MARK(s_glHide);
+#undef MARK
+    return m;
+}
+
+/* the pages with the game's own sounds: 9 the cursor, 0x3C chosen, 5 back */
+static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
+{
+    static WORD last[4];
+    WORD b = pad->wButtons, pressed = (WORD)(b & ~last[user]);
+    BOOL was = s_muOpen || s_mdOpen || s_glOpen, shut = s_muClosing, busy = s_mdBusy != 0, r;
+    DWORD mark = PageMark();
+    int se = 0;
+    last[user] = b;
+    r = OptionsPad(user, pad);
+    if (!was) se = s_muOpen || s_mdOpen || s_glOpen ? 0x3C : 0;
+    else if (user == s_optOwner && !shut) {
+        if (s_muClosing || !s_optOpen) se = s_sv ? 0 : 5;
+        else if (PageMark() != mark || (!busy && s_mdBusy))
+            se = pressed & XINPUT_GAMEPAD_B ? 5 : pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y | XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK) ? 0x3C :
+                 b || pad->sThumbLX > 16000 || pad->sThumbLX < -16000 || pad->sThumbLY > 16000 || pad->sThumbLY < -16000 || pad->bLeftTrigger > 60 || pad->bRightTrigger > 60 ? 9 : 0;
+    }
+    if (se) ((SeVolFn)0x82543010)(se, 1.0f);
+    return r;
+}
+
 static BOOL WriteNewIni(void) { return WriteWhole(g_ini, INI_NEW, sizeof INI_NEW - 1); }
 
 static void SaveIni(DWORD what)
@@ -2682,6 +2759,9 @@ static void MenuInstall(void)
         if (vok) InstallHook(T(0x8231DCD8), (DWORD)Hook_ViewApply, (DWORD)Tramp_ViewApply);
         else Log("photo mode: camera code differs, the viewer can't turn the camera");
     }
+    if (g_build == BUILD_REV1 && CodeIs(0x82308A10, 0x7D8802A6) && CodeIs(0x82308A18, 0x9421FE50) && CodeIs(0x82453430, 0x7D8802A6) && CodeIs(0x82453438, 0x9421FF80))
+        InstallHook(0x82308A10, (DWORD)Hook_LensNext, (DWORD)Tramp_LensNext), s_lensHook = TRUE;
+    PauseInstall();
     {
         static const DWORD pose[4] = {0x7D8802A6, 0x485EC809, 0xDBC1FFD0, 0xDBE1FFD8};
         BOOL pok = TRUE;
@@ -2756,7 +2836,7 @@ static void MenuReset(void)
     s_optChanged = FALSE;
     s_muOpen = FALSE;
     s_mdOpen = FALSE;
-    s_glOpen = s_glSongOn = FALSE;
+    s_glOpen = FALSE;
     UpdReset();
     s_sv = SV_OFF;
     s_netStop = s_packStop = TRUE;  /* a download still running ends */

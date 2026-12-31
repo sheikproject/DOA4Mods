@@ -230,7 +230,7 @@ static DWORD WINAPI ViewThread(LPVOID none)
     const DWORD n = VW_SIZE * VW_SIZE;
     DWORD *px, i, last = GetTickCount(), nkHid[2] = {0, 0}, drawn = 0;
     Nikki *nk = NULL;
-    BOOL nkTried = FALSE;
+    DWORD nkNext = 0, nkTry = 0;     /* 1.33: when to try again to read her */
     float nkCost = 4;
     MEMORYSTATUS ms;
     (void)none;
@@ -250,19 +250,20 @@ static DWORD WINAPI ViewThread(LPVOID none)
             Sleep(30);
             continue;
         }
-        if (!nkTried) {   /* Nikki, once */
-            nkTried = TRUE;
+        if (!nk && (!nkTry || (int)(now - nkNext) >= 0)) {
             GlobalMemoryStatus(&ms);
-            if (ms.dwAvailPhys > 0xA00000 && (nk = NkLoad()) != NULL) {
-                s_nkTex[0] = PicMem(NK_PW, NK_H), s_nkTex[1] = PicMem(NK_PW, NK_H);
+            if (ms.dwAvailPhys > 0x700000 && (nk = NkLoad()) != NULL) {
+                for (i = 0; i < 2; i++)
+                    if (!s_nkTex[i]) s_nkTex[i] = PicMem(NK_PW, NK_H);
                 if (!s_nkTex[0] || !s_nkTex[1]) NkFree(nk), nk = NULL;
                 else for (i = 0; i < 2; i++) {
                     PicRec(s_picRec[4 + i], s_nkTex[i], NK_PW, NK_H);
                     s_fontHandles[(SP_NIK + i) * 2] = (DWORD)s_picRec[4 + i], s_fontHandles[(SP_NIK + i) * 2 + 1] = 0;
                 }
             }
-            Log("mods: Nikki %s, %u ms", nk ? "is here" : "could not be read", GetTickCount() - now);
-            last = GetTickCount();
+            if (nk || ++nkTry == 1 || nkTry % 10 == 0)
+                Log("mods: Nikki %s, %u ms, %u KB free", nk ? "is here" : "could not be read", GetTickCount() - now, ms.dwAvailPhys >> 10);
+            last = GetTickCount(), nkNext = last + 2000;
             continue;
         }
         if (!nk) {
@@ -275,6 +276,7 @@ static DWORD WINAPI ViewThread(LPVOID none)
         if (!NkDraw(nk, px, px + n, s_nkYaw, times)) {
             NkFree(nk), nk = NULL;
             s_nkOn = FALSE;
+            nkNext = GetTickCount() + 2000, nkTry++;
             continue;
         }
         nkCost += ((float)(GetTickCount() - t) / times - nkCost) * 0.2f;
@@ -369,6 +371,7 @@ static void ModsOpen(void)
     s_mdBad = 0;
     s_nkFrames = 0;
     NkAsk(NK_ENTER, NK_WHAT);
+    PageSong(BGM_CHARS + 4);
     __lwsync();
     s_mdOpen = TRUE;
     ModsAsk(s_mdTab && !s_gbN ? JOB_LIST : JOB_LOAD);

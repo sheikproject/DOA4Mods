@@ -138,7 +138,7 @@ static void PhotoService(void)
         __sync();
         s_ph = PH_MEMORY;
     } else if (s_ph == PH_READY) {
-        const DWORD most = 0x100000;
+        const DWORD most = 0x300000;
         BYTE *out = NULL;
         DWORD t0 = GetTickCount();
         JpgWork *work = NULL;
@@ -155,8 +155,8 @@ static void PhotoService(void)
             work = (JpgWork *)MemAlloc(sizeof *work), lines = (DWORD *)MemAlloc(s_pic.w * 32);
             if (!out || !work || !lines) PhSay(TRUE, "There is not enough memory for a picture here");
             else {
-                n = PhMake(out, most, 92, work, lines);
-                if (!n) n = PhMake(out, most, 70, work, lines);
+                n = PhMake(out, most, 98, work, lines);
+                if (!n) n = PhMake(out, most, 90, work, lines);
                 if (!n || !PhWrite(out, n)) PhSay(TRUE, "The picture could not be saved");
             }
             MemFree(lines), MemFree(work);

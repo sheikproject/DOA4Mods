@@ -1,6 +1,6 @@
 /* doa4mods in the PC Recomp of DOA4 (github.com/Dwreckgg/doa4-online).
  * The Recomp is the game's code compiled for the PC; its functions keep the console's registers in one structure (Ctx) and
- * the console's memory in one block. This DLL (winmm.dll next to dead_or_alive_4.exe, it hands the three functions the Recomp
+ * the console's memory in one block. This DLL (winmm.dll next to dead_or_alive_4.exe, it hands the functions the Recomp
  * asks of the real one on) puts the plugin's own console program into that memory and runs it with the interpreter of
  * src/ppc. Where the plugin changes the game's code, the compiled function gets a jump to the interpreter, which runs the
  * changed console code; calls to unchanged functions go to the compiled ones. A function that only has a hook at its start
@@ -428,6 +428,12 @@ static void Pad(Ctx *c, u8 *base, u32 user, u32 out)     /* what the game's func
     if (!user) { static u32 calls; if (++calls % 200 == 0) Times(200); }
     if (user || !out || !n) return;
     t = (GetTickCount() - t0) / 1000.0;
+    for (i = 0; i < n; i++) if (key[i].n && key[i].b >> 28 >= 10 && t >= key[i].at) {  /* A picture, B end, C the clock waits for a match, D for the main menu */
+        u32 k = key[i].b >> 28, ok = k < 12 || (k == 12 ? rd32(0x83033B60u) >> 24 && rd32(0x83033BFCu) >> 24 : rd32(0x831037A0u) == 0 && rd32(0x831037B4u) != 0);
+        if (!ok) { t0 = GetTickCount() - (u32)(key[i].at * 1000); return; }
+        key[i].n = 0;
+        Log(k == 10 ? "TEST picture" : k == 11 ? "TEST end" : "TEST goes on");
+    }
     for (i = 0; i < n; i++) if (t >= key[i].at && t < key[i].at + key[i].n / 60.0) {
         static u32 turn;
         if (!(key[i].b >> 31)) b |= key[i].b;
@@ -652,24 +658,40 @@ static void Install(void)
     OwnContentOff();
 }
 
-/* ---- the real winmm.dll */
-static FARPROC Real(const char *name)
+/* ---- the real winmm.dll: each of its functions is here as a jump to it (the Recomp and SDL3.dll use more with each version) */
+#pragma section(".jump", execute, read)
+#define W(n) __declspec(allocate(".jump")) extern const u8 T_##n[16] = {0x31, 0xC0, 0xC3}; /* xor eax, eax; ret: when Windows does not have it */ \
+    __pragma(comment(linker, "/EXPORT:" #n "=T_" #n))
+#include "winmm.h"
+#undef W
+static void RealWinmm(void)
 {
-    static HMODULE m;
+#define W(n) {#n, T_##n},
+    static const struct { const char *name; const u8 *at; } ALL[] = {
+#include "winmm.h"
+    };
+#undef W
     wchar_t p[MAX_PATH];
-    if (!m) GetSystemDirectoryW(p, MAX_PATH - 12), wcscat(p, L"\\winmm.dll"), m = LoadLibraryW(p);
-    return m ? GetProcAddress(m, name) : NULL;
+    HMODULE m;
+    DWORD old, i;
+    GetSystemDirectoryW(p, MAX_PATH - 12), wcscat(p, L"\\winmm.dll");
+    if ((m = LoadLibraryW(p)) == NULL) return;
+    for (i = 0; i < sizeof ALL / sizeof ALL[0]; i++) {
+        FARPROC f = GetProcAddress(m, ALL[i].name);
+        u8 *t = (u8 *)ALL[i].at;
+        if (!f || !VirtualProtect(t, 16, PAGE_READWRITE, &old)) continue;
+        t[0] = 0xFF, t[1] = 0x25, memset(t + 2, 0, 4), memcpy(t + 6, &f, 8);   /* jmp [the next 8 bytes] */
+        VirtualProtect(t, 16, old, &old);
+    }
+    FlushInstructionCache(GetCurrentProcess(), NULL, 0);
 }
-UINT WINAPI My_timeBeginPeriod(UINT t) { UINT (WINAPI *f)(UINT) = (UINT (WINAPI *)(UINT))Real("timeBeginPeriod"); return f ? f(t) : 0; }
-UINT WINAPI My_timeEndPeriod(UINT t) { UINT (WINAPI *f)(UINT) = (UINT (WINAPI *)(UINT))Real("timeEndPeriod"); return f ? f(t) : 0; }
-BOOL WINAPI My_PlaySoundW(LPCWSTR s, HMODULE m, DWORD o) { BOOL (WINAPI *f)(LPCWSTR, HMODULE, DWORD) = (BOOL (WINAPI *)(LPCWSTR, HMODULE, DWORD))Real("PlaySoundW"); return f ? f(s, m, o) : 0; }
 
 BOOL WINAPI DllMain(HINSTANCE me, DWORD why, LPVOID r)
 {
     (void)r;
     if (why == DLL_PROCESS_ATTACH) {
         s_me = (u8 *)me, s_meEnd = s_me + ((IMAGE_NT_HEADERS64 *)(s_me + ((IMAGE_DOS_HEADER *)me)->e_lfanew))->OptionalHeader.SizeOfImage;
-        DisableThreadLibraryCalls(me), Install();
+        DisableThreadLibraryCalls(me), RealWinmm(), Install();
     }
     return TRUE;
 }
