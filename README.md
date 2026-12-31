@@ -23,6 +23,7 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 **In-game menus**
 - **Mods:** turn mods on or off, preview them, remove them, or download new ones from GameBanana.
 - **Music:** choose the fight song of each character. You can add your own songs too. See the [music guide](docs/music.md).
+- **Gallery:** look at your own pictures from the folder `DOA4Mods\Gallery`, see pictures of other players online and send yours.
 - **Alpha Editor and Material Editor:** change colors and shine on the character select screen and save the result as a new costume.
 - **Extra settings** in Settings > Game > Others.
 
@@ -30,10 +31,12 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 - Pause a match and move the camera freely.
 - Move the fighters and change their expression or motion.
 - Depth of field, focus and zoom.
+- Take pictures with START. They are saved in the Gallery.
 
 **Mod manager for PC**
 - Add, preview, edit and remove mods in Windows, without editing files by hand. See [the mod manager guide](docs/manager.md).
 - Import costumes and story characters from your own copy of DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core.
+- Install doa4mods in [Dead or Alive 4 Online](https://github.com/Dwreckgg/doa4-online), the PC Recomp of the game.
 
 The [wiki](https://github.com/sheikproject/DOA4Mods/wiki) explains everything step by step, with pictures.
 
@@ -56,6 +59,7 @@ Download the zip for your setup from the **Releases** page. Each plugin zip has 
 | Console with DashLaunch | `doa4mods_dashlaunch.zip` |
 | Console without a DashLaunch plugin (Rev 1 only) | `doa4mods_no_dashlaunch.zip` |
 | Xenia on PC (Rev 1 only) | `doa4mods_xenia.zip` |
+| Dead or Alive 4 Online, the PC Recomp | `DOA4ModManager.zip`. It installs doa4mods for you in Options > PC Recomp |
 | Mod manager for Windows (optional) | `DOA4ModManager.zip` |
 
 ### Console with DashLaunch
@@ -188,7 +192,7 @@ New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Ble
 | Character select | RB | Material Editor |
 | During a match | Click both sticks | Open or close Photo Mode |
 
-The Mods and Music menus are in the main menu (Rev 1 only).
+The Mods, Music and Gallery menus are in the main menu (Rev 1 only).
 
 ## Problems
 
