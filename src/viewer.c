@@ -25,6 +25,7 @@
  *   A            the other fighter         X  play / pause its animation
  *   D-pad right  one frame of its animation (paused)
  *   D-pad up     physics on / off
+ *   START        takes a picture (photo.c)
  *   both sticks  close */
 
 #define G_FREEZE      T(0x82FCCC3F)  /* the game's freeze switch (hit-stop) */
@@ -49,6 +50,9 @@ static DWORD s_viewOwner, s_viewFighter, s_viewUndrawn, s_viewMode;  /* mode 0 c
 static DWORD s_viewHud;              /* 0 HUD hidden + panel, 1 hidden, no panel, 2 HUD shown + panel */
 static BOOL s_viewPhysics = TRUE;    /* cloth / hair simulate while frozen */
 static volatile BYTE s_viewPlay[2], s_viewStep[2];
+static volatile BYTE s_viewHead[2];     /* the fighter was moved: the head follows the body */
+static BOOL s_headOk;
+static void WetFeel(DWORD p);
 static WORD s_viewPrev[4];
 static float s_fcEye[3], s_fcYaw, s_fcPitch;
 static float s_viewTilt[2][2];       /* fighter pitch, roll (radians) */
@@ -435,6 +439,7 @@ static void ViewerOpen(DWORD user)
     s_viewMode = 0;
     s_viewPlay[0] = s_viewPlay[1] = 0;
     s_viewStep[0] = s_viewStep[1] = 0;
+    s_viewHead[0] = s_viewHead[1] = 0;
     memset(s_viewTilt, 0, sizeof s_viewTilt);
     /* the camera starts where the game's camera is */
     s_fcEye[0] = FGet(G_CAM_EYE_X), s_fcEye[1] = FGet(G_CAM_EYE_Y), s_fcEye[2] = FGet(G_CAM_EYE_Z);
@@ -461,6 +466,7 @@ static void ViewerClose(void)
 static float Stick(short v) { return (v > 8000 || v < -8000) ? (float)v / 32768.0f : 0.0f; }
 
 /* game thread, once per pad per frame (from MenuInput); TRUE when the viewer has the pads */
+static void HeadFree(DWORD p);
 static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
 {
     WORD b = pad->wButtons, pressed = (WORD)(b & ~s_viewPrev[user]);
@@ -495,6 +501,7 @@ static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
             else PoseInput(b, pressed);
             pressed &= (WORD)~(XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
         }
+        if (pressed & XINPUT_GAMEPAD_START) PhotoTake();
         if (pressed & XINPUT_GAMEPAD_Y) s_viewMode ^= 1;
         if (pressed & XINPUT_GAMEPAD_BACK) s_viewHud = (s_viewHud + 1) % 3;
         if (pressed & XINPUT_GAMEPAD_DPAD_UP) s_viewPhysics = !s_viewPhysics;
@@ -519,6 +526,7 @@ static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
                 pos[2] += (gz * lx + fz * ly) * 0.03f;
             }
             if (lt != 0 || rt != 0) pos[1] += (rt - lt) * 0.02f;
+            if (rx != 0 || ry != 0 || (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))) HeadFree(p);
             if (rx != 0) {
                 DWORD a = (G32(G_FACING_COPY + p * 4) + (DWORD)(long)(rx * -0x300)) & 0xFFFF;
                 G32(G_FACING_COPY + p * 4) = a;
@@ -534,6 +542,55 @@ static BOOL ViewerInput(DWORD user, XINPUT_GAMEPAD *pad)
     return TRUE;
 }
 
+/* 8241BF48(player): how the head turns this frame: 0 as in the motion, 3 to the opponent, -1 while the game is frozen = the last
+ * direction, kept in the world: in Photo Mode the head stood still while the body moved. A fighter that plays, or was turned or
+ * tilted, gets the motion's head; the game's own blend (830BC268 + player * 0x60: +0x58 start, +0x5A frames) leads there. */
+#define G_HEAD        T(0x830BC268)
+__declspec(naked) static void Tramp_HeadWay(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 209   /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+static int Hook_HeadWay(DWORD p)
+{
+    if (s_viewOpen && p < 2 && s_viewHead[p]) return 0;
+    return ((int (*)(DWORD))Tramp_HeadWay)(p);
+}
+
+static void HeadFree(DWORD p)
+{
+    DWORD h = G_HEAD + p * 0x60;
+    if (p > 1 || s_viewHead[p] || !s_headOk) return;
+    s_viewHead[p] = 1;
+    if (G8(h + 0x5B) != 0xFF) G8(h + 0x5A) = 10, G8(h + 0x58) = 1;
+}
+
 /* 824165F0(player): per fighter every frame, right after the motion step (skipped while
  * frozen). A playing fighter, or one frame on: its motion step here, unfrozen for it. */
 static DWORD Hook_PoseStep(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
@@ -541,10 +598,12 @@ static DWORD Hook_PoseStep(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f,
     if (s_viewOpen && p < 2 && (s_viewPlay[p] || s_viewStep[p])) {
         BYTE was = G8(G_FREEZE);
         s_viewStep[p] = 0;
+        HeadFree(p);
         G8(G_FREEZE) = 0;
         ((Fn8)T(0x82415FA8))(p, 0, 0, 0, 0, 0, 0, 0);
         G8(G_FREEZE) = was;
     }
+    WetFeel(p);
     return ((Fn8)Tramp_PoseStep)(p, b, c, d, e, f, g, h);
 }
 
@@ -626,7 +685,7 @@ static const char *const CHAR_NAME[NUM_CHARS] = {
 #define PM_LB      194
 #define PM_STICK   198
 #define PM_KEYCAP  205
-enum { PB_A, PB_B, PB_X, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_LS, PB_RS, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_BACK, PB_BOTH };
+enum { PB_A, PB_B, PB_X, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_LS, PB_RS, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_BACK, PB_START, PB_BOTH };
 
 /* one button glyph at x (text line y), returns its end */
 static float PmButton(int b, float x, float y)
@@ -649,6 +708,10 @@ static float PmButton(int b, float x, float y)
     case PB_UP: case PB_DOWN: case PB_LEFT: case PB_RIGHT:
         SprQuad(PM_ARROW + (b == PB_DOWN ? 0 : b == PB_UP ? 1 : b == PB_LEFT ? 2 : 3), x, y - 2, 0.8f, 0.8f, 0xFFFFFFFF);
         return x + 24;
+    case PB_START:
+        SprQuad(PM_KEYCAP, x, y - 5, 0.8f, 0.6f, 0xFFFFFFFF);
+        BaseText(x + 32 - BaseTextW("START", 0.5f) * 0.5f, y + 4, "START", 0xFFFFFFFF, 0.5f);
+        return x + 66;
     case PB_BACK:
         SprQuad(PM_KEYCAP, x, y - 5, 0.75f, 0.6f, 0xFFFFFFFF);
         BaseText(x + 30 - BaseTextW("BACK", 0.55f) * 0.5f, y + 3, "BACK", 0xFFFFFFFF, 0.55f);
@@ -665,7 +728,7 @@ static float PmPrompts(const PmPrompt *p, int n, float y)
     float x = 70;
     int i;
     for (i = 0; i < n; i++) {
-        float w = (p[i].b1 >= PB_LB && p[i].b1 <= PB_RT ? 46 : p[i].b1 == PB_BOTH ? 70 : p[i].b1 == PB_BACK ? 62 : 30) +
+        float w = (p[i].b1 >= PB_LB && p[i].b1 <= PB_RT ? 46 : p[i].b1 == PB_BOTH ? 70 : p[i].b1 == PB_BACK ? 62 : p[i].b1 == PB_START ? 66 : 30) +
                   (p[i].b2 >= 0 ? 50 : 0) + 6 + BaseTextW(p[i].what, PM_K) + 26;
         if (x + w > 1215) x = 70, y += 34;
         x = PmButton(p[i].b1, x, y);
@@ -682,14 +745,15 @@ static void ViewerDraw(void)
     static const PmPrompt cam[] = {
         {PB_LS, -1, "Fly"}, {PB_RS, -1, "Look"}, {PB_LT, PB_RT, "Down - Up"}, {PB_RB, -1, "Fast"},
         {PB_Y, -1, "Fighter"}, {PB_A, -1, "Switch"}, {PB_X, -1, "Play"}, {PB_UP, -1, "Physics"},
-        {PB_B, -1, "Lens / Pose"}, {PB_BACK, -1, "HUD"}, {PB_BOTH, -1, "Exit"}};
+        {PB_B, -1, "Lens / Pose"}, {PB_START, -1, "Picture"}, {PB_BACK, -1, "HUD"}, {PB_BOTH, -1, "Exit"}};
     static const PmPrompt fig[] = {
         {PB_LS, -1, "Move"}, {PB_RS, -1, "Turn - Tilt"}, {PB_LB, PB_RB, "Roll"}, {PB_DOWN, -1, "Upright"},
         {PB_LT, PB_RT, "Down - Up"}, {PB_Y, -1, "Camera"}, {PB_A, -1, "Switch"}, {PB_X, -1, "Play"},
-        {PB_RIGHT, -1, "Frame"}, {PB_UP, -1, "Physics"}, {PB_B, -1, "Lens / Pose"}, {PB_BACK, -1, "HUD"}, {PB_BOTH, -1, "Exit"}};
+        {PB_RIGHT, -1, "Frame"}, {PB_UP, -1, "Physics"}, {PB_B, -1, "Lens / Pose"}, {PB_START, -1, "Picture"}, {PB_BACK, -1, "HUD"}, {PB_BOTH, -1, "Exit"}};
     char v[128];
     DWORD p = s_viewFighter, chr = G8(G_FIGHTER_SETUP + p * 0x9C + 0x41);
     float x;
+    PhotoDraw();
     if (s_viewHud == 1) return;  /* clean picture */
     if (!BaseLoaded()) {  /* no spBase (should not happen): the plugin's own font */
         _snprintf(v, sizeof v, "Photo Mode   %s   P%u %s", s_viewMode ? "FIGHTER" : "CAMERA", p + 1,

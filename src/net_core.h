@@ -540,6 +540,9 @@ static DWORD TlsRead(Tls *t, BYTE *p, DWORD n)
 /* ---- HTTP: GET url, the body to sink; addresses of gamebanana.com only, or GitHub's files for the updater */
 static BOOL s_netHub;     /* the address asked for is on GitHub */
 #define NET_HUB "raw.githubusercontent.com"
+#define NET_POST ".workers.dev"          /* where the gallery sends a picture */
+static const BYTE *s_netBody;            /* not NULL: this is sent (POST) instead of asking for a page */
+static DWORD s_netBodyN;
 typedef BOOL (*HttpSink)(void *ctx, const BYTE *p, DWORD n, DWORD total);
 
 static BOOL HttpHost(const char *url, char *host, DWORD size, const char **path)
@@ -552,6 +555,7 @@ static BOOL HttpHost(const char *url, char *host, DWORD size, const char **path)
     host[n] = 0;
     *path = e;
     if (strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != n) return FALSE;
+    if (s_netBody) return n > sizeof NET_POST && !_stricmp(host + n - (sizeof NET_POST - 1), NET_POST);
     if (s_netHub) return !_stricmp(host, NET_HUB);
     return n >= 14 && !_stricmp(host + n - 14, site) && (n == 14 || host[n - 15] == '.');
 }
@@ -589,9 +593,17 @@ static BOOL TlsLine(Tls *t, char *line, DWORD size)
 /* asks for path and reads the answer's head (up to 4095 bytes, with a 0) */
 static BOOL TlsAsk(Tls *t, BYTE *buf, char *head, const char *host, const char *path)
 {
-    DWORD n = _snprintf((char *)buf, 1400, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n"
-                        "Accept-Encoding: identity\r\nConnection: close\r\n\r\n", path, host);
+    DWORD n, k;
+    char size[40];
+    size[0] = 0;
+    if (s_netBody) _snprintf(size, sizeof size, "Content-Length: %u\r\n", s_netBodyN);
+    n = _snprintf((char *)buf, 1400, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n%s"
+                  "Accept-Encoding: identity\r\nConnection: close\r\n\r\n", s_netBody ? "POST" : "GET", path, host, size);
     if (n >= 1400 || !TlsSend(t, 23, buf, n)) return FALSE;
+    for (n = 0; s_netBody && n < s_netBodyN; n += k) {
+        k = s_netBodyN - n < sizeof t->out - 24 ? s_netBodyN - n : sizeof t->out - 24;
+        if (s_netStop || !TlsSend(t, 23, s_netBody + n, k)) return FALSE;
+    }
     for (n = 0; n < 4095; n++) {
         if (!TlsRead(t, (BYTE *)head + n, 1)) break;
         if (head[n] == '\n' && n >= 3 && head[n - 2] == '\n') break;
@@ -635,7 +647,7 @@ static BOOL HttpGet(const char *url0, HttpSink sink, void *ctx)
     head = (char *)buf + NET_PART, url = head + 4096;
     _snprintf(url, 1023, "%s", url0);
     url[1023] = 0;
-    s_netHub = !strncmp(url, "https://" NET_HUB "/", sizeof "https://" NET_HUB);
+    s_netHub = s_netBody || !strncmp(url, "https://" NET_HUB "/", sizeof "https://" NET_HUB);
     for (hop = 0, again = TRUE; again && hop < 5; hop++) {
         again = FALSE;
         if (!HttpHost(url, host, sizeof host, &path)) {

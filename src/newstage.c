@@ -16,6 +16,7 @@
  *   ground = object numbers        what the fighters' shadows fall on; without it: every object
  *   card = file                    name and picture (tools/modmanager/stagecard.py); 1.12: for any stage = entry
  *   select = 0                     not on the select screen (a stage below)
+ *   ring, blast, flip              1.36: the rings of Dead or Alive 1 Ultimate, see NS_DANGER below
  */
 #define NS_MAX     9
 #define NS_ROBJ    256
@@ -33,6 +34,11 @@ static DWORD TiledOff8(DWORD x, DWORD y, DWORD width);  /* menu.c */
 static const BYTE NS_IDS[NS_MAX] = {0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x20, 0x21, 0x22};
 
 typedef struct NsPuff { float p[3], v[3], rot, alpha, scale; long age; } NsPuff;   /* age < 0: free */
+#define NS_FLIPS      12
+#define NS_TRACKS     20
+#define NS_FLIPFRAMES 192
+typedef struct NsFlip { WORD first, count; BYTE track, tracks; } NsFlip;      /* a moving picture: its objects, its lists */
+typedef struct NsTrack { WORD step, at; DWORD total; } NsTrack;
 typedef struct NsStage {
     char name[48], below[48], code[24];
     WORD files[2];
@@ -43,14 +49,21 @@ typedef struct NsStage {
     float piece[NS_PIECES][3];
     BYTE ground[NS_ROBJ];           /* 1: shadows fall on this object */
     BYTE late[NS_ROBJ];             /* the ice: drawn after all that is solid, in this order */
+    float ring;                     /* half its width, 0: no ring */
+    DWORD blast, flips;
+    NsFlip flip[NS_FLIPS];
+    NsTrack track[NS_TRACKS];
+    BYTE frame[NS_FLIPFRAMES][2];   /* picture, frames */
+    BYTE flipOf[NS_ROBJ];           /* 1 +: object of this moving picture */
+    WORD now[NS_FLIPS];
 } NsStage;
 typedef struct NsCard { BYTE *data; DWORD entry; } NsCard;
 static NsStage *s_ns;                /* heap */
 static DWORD s_nsN, s_nsVt[90], s_nsFall[(21 + 2 * NS_MAX) * 3], s_nsRec[NS_MAX][20];
 static BOOL s_nsOn, s_nsBad;
-static const char *s_nsKey[16];      /* the entry being read: values in the manifest's copy */
-static const char *const NS_KEYS[16] = {"fog", "light", "lamp", "wind", "below", "fall", "break", "pieces", "snow", "steps", "ice", "card", "select", "name", "image", "ground"};
-enum { NK_FOG, NK_LIGHT, NK_LAMP, NK_WIND, NK_BELOW, NK_FALL, NK_BREAK, NK_PIECES, NK_SNOW, NK_STEPS, NK_ICE, NK_CARD, NK_SELECT, NK_NAME, NK_IMAGE, NK_GROUND };
+enum { NK_FOG, NK_LIGHT, NK_LAMP, NK_WIND, NK_BELOW, NK_FALL, NK_BREAK, NK_PIECES, NK_SNOW, NK_STEPS, NK_ICE, NK_CARD, NK_SELECT, NK_NAME, NK_IMAGE, NK_GROUND, NK_RING, NK_BLAST, NK_FLIP, NK_COUNT };
+static const char *s_nsKey[NK_COUNT];      /* the entry being read: values in the manifest's copy */
+static const char *const NS_KEYS[NK_COUNT] = {"fog", "light", "lamp", "wind", "below", "fall", "break", "pieces", "snow", "steps", "ice", "card", "select", "name", "image", "ground", "ring", "blast", "flip"};
 static NsPuff *s_puff;             /* [NS_PUFFS], behind s_ns: the plugin's image must stay small */
 static DWORD s_puffMax;
 static float s_stepAt[NS_STEPS][3], s_gust[4][3];
@@ -64,10 +77,11 @@ static DWORD s_nsHandles[(NS_SPRITES + 2 * NS_CARDS) * 2], (*s_nsRecs)[10];   /*
 static BOOL s_nsCardsOn, s_nsCardsUp;
 
 #pragma optimize("s", on)   /* small: set-up, and questions that seldom come up */
+static BOOL NsFlipRead(NsStage *n, const char *name, const char *p);
 static BOOL NsIsKey(const char *key, const char *val)
 {
     DWORD k;
-    for (k = 0; k < 16; k++)
+    for (k = 0; k < NK_COUNT; k++)
         if (!_stricmp(key, NS_KEYS[k])) return s_nsKey[k] = val, TRUE;
     return FALSE;
 }
@@ -177,6 +191,15 @@ static NsStage *NsAdd(const char *name, const char *tpr, const char *dat, const 
     } else memset(n->ground, 1, sizeof n->ground);
     for (k = 0; k < n->pieces && n->piece0 + k < NS_ROBJ; k++) n->ground[n->piece0 + k] = 1;
     for (k = 0; k < NS_FRAMES * n->copies && n->snow0 + k < NS_ROBJ; k++) n->ground[n->snow0 + k] = 0;
+    if (s_nsKey[NK_RING]) {
+        if (NsFloats(s_nsKey[NK_RING], v, 1) != 1 || v[0] < 2.0f) return Log("[%s] ring needs half the width of the ring", name), NULL;
+        n->ring = v[0];
+    }
+    if (s_nsKey[NK_BLAST]) {
+        n->blast = strtoul(s_nsKey[NK_BLAST], NULL, 0);
+        for (k = 0; k < 16 && n->blast + k < NS_ROBJ; k++) n->ground[n->blast + k] = 0;
+    }
+    if (s_nsKey[NK_FLIP] && !NsFlipRead(n, name, s_nsKey[NK_FLIP])) return NULL;
     n->entry = 0xFFFF;
     s_nsN++;
     Log("[%s] new stage, number %02X", name, NS_IDS[s_nsN - 1]);
@@ -249,6 +272,7 @@ static void NsFade(NsStage *n, DWORD c)
     G32(T(0x831A64E0)) = man;
 }
 
+static void NsRingStart(void);
 static void NsStart(DWORD self)
 {
     __declspec(align(16)) float m[16];
@@ -268,6 +292,7 @@ static void NsStart(DWORD self)
     memset(s_gustOn, 0, sizeof s_gustOn);
     s_wispT = 8;
     s_nsLive = 0;
+    NsRingStart();
     NsFade(n, c);
 }
 
@@ -537,6 +562,375 @@ static float NsGround(float x, float z)
     return ((GroundFn)G32(G32(fl) + 0x2C))(fl, x, z, NsF(T(0x8204045C)));
 }
 
+/* ---- 1.36: the rings of Dead or Alive 1 Ultimate. Numbers from its program (Doa1.xbe):
+ *   ring = half safe     half the width of the ring and of the safe square in the middle, metres. The ring's top is at height 0. What lies
+ *                        round the square is floor kind 7 of the .dat, the explosive floor DOA4 has itself (824F65E8: it throws a fighter
+ *                        who is knocked down on it up again, once a fall)
+ *   blast = first        16 objects of the explosion: flame and smoke for each fighter, 6 sparks for each
+ *   flip = first x1 picture:frames picture:frames ... x7 picture:frames ...     a moving picture, an object for each of its pictures; every
+ *                        x starts a list that runs on its own, the object is first + the sum of step * picture; more of them on the same line */
+#define NS_DANGER   T(0x82C3A6E0)    /* 0.16 4 10 10 | 0.16 4 10 10: share of a throw's damage + this much, blow, fall */
+static DWORD s_nsDangerWas[8], s_nsTimeUp[8];
+static BOOL s_nsDangerOn, s_nsRingOn, s_nsTextOn;
+static long s_nsOutT[2], s_nsBlastT[2];      /* frames since the ring out / the explosion, < 0: none */
+static float s_nsBlastAt[2][2], s_nsFallY[2], s_nsFallV[2];
+typedef struct NsSpark { float x, y, vx, vy; short wait, life; } NsSpark;
+static NsSpark s_nsSpark[2][6];
+static const WORD NS_RINGOUT[9] = {'R', 'I', 'N', 'G', ' ', 'O', 'U', 'T', 0};
+static DWORD s_nsTime;
+
+static NsStage *NsHere(void)
+{
+    DWORD id = G8(T(0x82FCC967));
+    NsStage *n = s_nsOn && id < 2 ? NsOf(G8(T(0x83035CC4) + id)) : NULL;
+    return n && n->ring > 0.0f ? n : NULL;
+}
+
+/* DOA1's fighters have 160 points of life, DOA4's 320 */
+static void NsDanger(BOOL ours)
+{
+    static const float D[8] = {0.16f, 8.0f, 20.0f, 20.0f, 0.16f, 8.0f, 20.0f, 20.0f};
+    DWORD k;
+    if (ours == s_nsDangerOn) return;
+    for (k = 0; k < 8; k++) {
+        if (ours) s_nsDangerWas[k] = G32(NS_DANGER + k * 4);
+        G32(NS_DANGER + k * 4) = ours ? ((const DWORD *)D)[k] : s_nsDangerWas[k];
+    }
+    s_nsDangerOn = ours;
+}
+
+static BOOL NsKnocked(DWORD f) { DWORD st = G8(f + 0x37); return st == 9 || st == 0xF || st == 0xA || st == 0xB; }
+static BOOL NsPast(const NsStage *n, DWORD f, float in)
+{
+    float x = NsF(f + 4), z = NsF(f + 0xC), h = n->ring - in;
+    return x > h || x < -h || z > h || z < -h;
+}
+
+/* 8241A010, the game's own step that keeps both fighters inside the walls (every frame of a fight, any stage). There are no walls
+ * at the ring's edge: who stands or walks is held on it as in DOA1, who was hit goes over */
+__declspec(naked) static void Tramp_Walls(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 145  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+static void Hook_Walls(void)
+{
+    NsStage *n = NsHere();
+    DWORD p;
+    NsDanger(n != NULL);
+    ((void (*)(void))Tramp_Walls)();
+    for (p = 0; n && p < 2; p++) {
+        DWORD f = NS_FIGHTER(p), k;
+        if (NsKnocked(f)) {              /* a body that slides over the edge falls the last metre, the game would put it down there at once */
+            float y = NsF(f + 8);
+            if (NsPast(n, f, 0.0f) && y < s_nsFallY[p] - 0.02f && s_nsFallY[p] < 4.0f) {
+                s_nsFallV[p] += 0.00272f;
+                if (s_nsFallY[p] - s_nsFallV[p] > y) *(volatile float *)(f + 8) = y = s_nsFallY[p] - s_nsFallV[p];
+            } else s_nsFallV[p] = 0.0f;
+            s_nsFallY[p] = y;
+            continue;
+        }
+        s_nsFallY[p] = NsF(f + 8), s_nsFallV[p] = 0.0f;
+        if (!G16(f + 0x24) || !NsPast(n, f, 0.3f)) continue;        /* where nobody loses life (Sparring) they are back on the ring when they are up */
+        for (k = 4; k <= 0xC; k += 8) {
+            float v = NsF(f + k), h = n->ring - 0.3f;
+            *(volatile float *)(f + k) = v > h ? h : v < -h ? -h : v;
+        }
+    }
+}
+
+/* 82544640: the announcer; the message on the screen has been set just before. After a ring out: "RING OUT" in the letters of TIME UP
+ * (message 7, its text is taken from a list of one a language) and the announcer's own line. It is still in the game for every fighter
+ * who can be the announcer, right behind their K.O. The usual announcer never recorded one: then the winner's, or the loser's */
+__declspec(naked) static void Tramp_Announce(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 146  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+static DWORD NsRingVoice(DWORD at) { return at >= 3 && at < 18 ? G32(G32(T(0x82C2C8B0) + at * 4) + 8) + 1 : 0; }
+static DWORD NsAnnouncer(DWORD ch) { return ch < 3 ? ch + 3 : ch >= 4 && ch <= 15 ? ch + 2 : 0; }
+/* the list of its text, from the code that shows message 7 (823C89D8) */
+static DWORD NsTimeUp(void) { return AddiPair(G32(T(0x823C89F8)), G32(T(0x823C8A00))) + (G32(T(0x823C8A08)) & 0xFFFF); }
+static void Hook_Announce(DWORD what)
+{
+    DWORD k = what - 0xFFFFFF00, t = NsTimeUp(), i, id = 0;
+    BOOL out = (s_nsOutT[0] >= 0 || s_nsOutT[1] >= 0) && NsHere() && (k == 3 || k == 4 || k == 7 || k == 8);
+    if (s_nsTextOn && !out && k == 5) {       /* a real TIME UP */
+        for (i = 0; i < 8; i++) G32(t + i * 4) = s_nsTimeUp[i];
+        s_nsTextOn = FALSE;
+    }
+    if (out) {
+        DWORD win = G8(T(0x830366A5)), who = G32(T(0x83035CC8));
+        if (!s_nsTextOn) for (i = 0; i < 8; i++) s_nsTimeUp[i] = G32(t + i * 4), G32(t + i * 4) = (DWORD)NS_RINGOUT;
+        s_nsTextOn = TRUE;
+        G8(T(0x8303681A)) = 7;
+        if (win > 1) win = 0;
+        if (MmIsAddressValid((void *)who)) id = NsRingVoice(G8(who + 0x1C));
+        if (!id) id = NsRingVoice(NsAnnouncer(G8(NS_FIGHTER(win) + 1)));
+        if (!id) id = NsRingVoice(NsAnnouncer(G8(NS_FIGHTER(win ^ 1) + 1)));
+        if (id) what = id;
+    }
+    ((void (*)(DWORD))Tramp_Announce)(what);
+}
+
+static void NsBlast(DWORD p, float x, float z)
+{
+    static const signed char X[6] = {-20, -75, 55, 0, -35, 20}, Y[6] = {120, 100, 80, 110, 100, 120}, V[6] = {0, 20, -15, 10, -35, 30};
+    static const BYTE WAIT[6] = {0, 4, 8, 2, 6, 10}, LIFE[6] = {60, 60, 55, 50, 60, 50};
+    DWORD k;
+    s_nsBlastT[p] = 0, s_nsBlastAt[p][0] = x, s_nsBlastAt[p][1] = z;
+    for (k = 0; k < 6; k++) {
+        NsSpark *s = &s_nsSpark[p][k];
+        s->x = X[k] * 0.01f, s->y = Y[k] * 0.01f, s->vx = V[k] * 0.001f, s->vy = 0.032f, s->wait = WAIT[k], s->life = LIFE[k];
+    }
+    ((void (*)(DWORD, float))T(0x82543010))(0, 1.0f);      /* SE_BAKUHATU */
+}
+
+/* 824F65E8, the game's own explosive floor: it marks a fighter (+0x56) who has just been thrown up by it, and 82510CEC takes the mark
+ * away again before NsRing's turn in the next frame (1.36 looked for it there: never an explosion). So: right behind it */
+__declspec(naked) static void Tramp_Danger(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 147  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+static void Hook_Danger(void)
+{
+    NsStage *n = NsHere();
+    DWORD p;
+    ((void (*)(void))Tramp_Danger)();
+    for (p = 0; n && n->blast && p < 2; p++) {
+        DWORD f = NS_FIGHTER(p);
+        if (G8(f + 0x56) == 1) NsBlast(p, NsF(f + 4), NsF(f + 0xC));
+    }
+}
+
+/* once a frame of the fight, from NsBreak */
+static void NsRing(NsStage *n)
+{
+    static const BYTE G[6] = {5, 20, 15, 30, 30, 10};      /* what pulls each spark down, 0.00001 */
+    DWORD p, k;
+    /* the game's own step of the round (82510298): 2 = it runs, 3 = decided. 1.37: not 823E5B38, that one only says that the other
+     * place for a stage is free or holds the stage below; after the first stage of an evening it is neither, and nobody was ever out */
+    BOOL fight = G8(T(0x82FCC952)) == 2;
+    for (p = 0; p < 2; p++) {
+        DWORD f = NS_FIGHTER(p), life = G16(f + 0x24);
+        if (s_nsBlastT[p] >= 0 && ++s_nsBlastT[p] > 140) s_nsBlastT[p] = -1;
+        for (k = 0; k < 6 && s_nsBlastT[p] >= 0; k++) {
+            NsSpark *s = &s_nsSpark[p][k];
+            if (s->wait > 0) { s->wait--; continue; }
+            if (s->life <= 0) continue;
+            if (--s->life == 30) s->vy = -0.005f;
+            s->x += s->vx, s->y += s->vy, s->vx *= 0.8f, s->vy -= G[k] * 0.00001f;
+            if (s->vx < 0.002f && s->vx > -0.002f) s->vx = (float)((long)(NsRand() * 31.0f) - 15) * 0.001f;
+            if (s->y < 0.0f) s->life = 0;
+        }
+        if (s_nsOutT[p] >= 0 && ++s_nsOutT[p] > 600) s_nsOutT[p] = -1;
+        if (!fight) continue;
+        if (s_nsOutT[p] >= 0) { if (life && !NsPast(n, f, 0.0f)) s_nsOutT[p] = -1; continue; }
+        /* over the edge and down there (its floor is a metre under the ring): the round is lost, whatever life is left */
+        if (!life || !NsKnocked(f) || !NsPast(n, f, 0.0f) || NsF(f + 8) > -0.2f || NsGround(NsF(f + 4), NsF(f + 0xC)) > -0.5f) continue;
+        G16(f + 0x26) = (WORD)(G16(f + 0x26) + life), G16(f + 0x2A) = (WORD)(G16(f + 0x2A) + life);
+        G8(T(0x82FCC90B)) = 3, G8(T(0x83033A87)) = 5;         /* as the game does when its explosive floor ends a round */
+        s_nsOutT[p] = 0;
+    }
+}
+
+static void NsRingStart(void)
+{
+    s_nsOutT[0] = s_nsOutT[1] = s_nsBlastT[0] = s_nsBlastT[1] = -1;
+    s_nsFallY[0] = s_nsFallY[1] = 9.0f, s_nsTime = 0;
+}
+
+/* the explosion: a cone of flame five times one after the other, each longer, then one of smoke; sparks that spin on their way */
+static void NsBlastDraw(const NsStage *n, DWORD c, const float *right)
+{
+    __declspec(align(16)) float m[16];
+    NsSetMatrix set = (NsSetMatrix)T(0x8254A738);
+    NsDrawObj draw = (NsDrawObj)T(0x8254C9C0);
+    static const signed char AT[6][2] = {{-1, 1}, {1, -1}, {-1, -1}, {1, 1}, {0, 0}, {0, 0}};
+    DWORD p, k, j;
+    if (!n->blast || n->blast + 16 > c) return;
+    for (p = 0; p < 2; p++) {
+        long t = s_nsBlastT[p], step, left;
+        if (t < 0) continue;
+        for (step = 0, left = t; step < 5 && left > 4 + step; step++) left -= 5 + step;
+        if (step < 5 || left <= 10) {
+            DWORD r = n->robj + (n->blast + (step < 5 ? p : 2 + p)) * 0x28;
+            float s = step < 5 ? 0.5f * (left + 1) : 3.0f + 0.3f * (left + 1), a = step * 0.58904862f, cs = cosf(a) * s * 3.0f, sn = sinf(a) * s * 3.0f;
+            NsIdentity(m);
+            m[0] = cs, m[2] = -sn, m[5] = s * 1.8f, m[8] = sn, m[10] = cs;
+            m[12] = s_nsBlastAt[p][0] + AT[step][0] * 0.3f, m[14] = s_nsBlastAt[p][1] + AT[step][1] * 0.3f;
+            set(r, m, 0);
+            draw(r, 0, 0, 1.0f);
+        }
+        for (k = 0; k < 6; k++) {
+            const NsSpark *s = &s_nsSpark[p][k];
+            DWORD r = n->robj + (n->blast + 4 + p * 6 + k) * 0x28;
+            float a = k * 0.03834952f, b = (float)(t & 7) * 0.78539816f, u[3], v[3], ca = cosf(a) * 0.6f, sa = sinf(a) * 0.6f, cb = cosf(b), sb = sinf(b);
+            if (s->wait > 0 || s->life <= 0 || ((k + (DWORD)t) & 1)) continue;
+            u[0] = ca, u[1] = sa * cb, u[2] = sa * sb;                 /* its own x: right, up, towards the camera */
+            v[0] = -sa, v[1] = ca * cb, v[2] = ca * sb;
+            NsIdentity(m);
+            for (j = 0; j < 3; j++) {
+                float f = j == 0 ? -right[2] : j == 2 ? right[0] : 0.0f, up = j == 1 ? 1.0f : 0.0f;
+                m[j] = u[0] * right[j] + u[1] * up + u[2] * f;
+                m[4 + j] = v[0] * right[j] + v[1] * up + v[2] * f;
+                m[8 + j] = f * 0.6f;
+                m[12 + j] = s->x * right[j] + s->y * up + f * 0.5f + (j == 0 ? s_nsBlastAt[p][0] : j == 2 ? s_nsBlastAt[p][1] : 0.0f);
+            }
+            set(r, m, 0);
+            draw(r, 0, 0, 1.0f);
+        }
+    }
+}
+
+/* flip =: which object of each moving picture is on now */
+static void NsFlipNow(NsStage *n)
+{
+    DWORD i, k, e;
+    for (i = 0; i < n->flips; i++) {
+        const NsFlip *q = &n->flip[i];
+        n->now[i] = q->first;
+        for (k = q->track; k < (DWORD)(q->track + q->tracks); k++) {
+            const NsTrack *t = &n->track[k];
+            DWORD at = s_nsTime % t->total;
+            for (e = t->at; at >= n->frame[e][1]; e++) at -= n->frame[e][1];
+            n->now[i] = (WORD)(n->now[i] + t->step * n->frame[e][0]);
+        }
+    }
+}
+
+#pragma optimize("s", on)
+static BOOL NsFlipRead(NsStage *n, const char *name, const char *p)
+{
+    DWORD frames = 0, tracks = 0, k, v, top = 0;
+    NsFlip *q = NULL;
+    NsTrack *t = NULL;
+    char *end;
+    for (;;) {
+        BOOL x;
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        x = *p == 'x';
+        v = strtoul(p + x, &end, 0);
+        if (end == p + x) break;
+        p = end;
+        if (x) {
+            if (!q || tracks >= NS_TRACKS || !v) goto bad;
+            if (t) q->count = (WORD)(q->count + t->step * top);
+            t = &n->track[tracks++], t->step = (WORD)v, t->at = (WORD)frames, t->total = 0, q->tracks++, top = 0;
+        } else if (*p == ':') {
+            k = strtoul(p + 1, &end, 0);
+            if (!t || frames >= NS_FLIPFRAMES || v > 255 || !k || k > 255 || end == p + 1) goto bad;
+            p = end;
+            n->frame[frames][0] = (BYTE)v, n->frame[frames++][1] = (BYTE)k, t->total += k;
+            if (v > top) top = v;
+        } else {
+            if ((q && !t) || n->flips >= NS_FLIPS || v >= NS_ROBJ) goto bad;
+            if (t) q->count = (WORD)(q->count + t->step * top);
+            q = &n->flip[n->flips++], q->first = (WORD)v, q->count = 1, q->track = (BYTE)tracks, q->tracks = 0, t = NULL;
+        }
+    }
+    if (*p || !t) goto bad;
+    q->count = (WORD)(q->count + t->step * top);
+    for (k = 0; k < tracks; k++) if (!n->track[k].total) goto bad;
+    for (k = 0; k < n->flips; k++)
+        for (v = 0; v < n->flip[k].count && n->flip[k].first + v < NS_ROBJ; v++) n->flipOf[n->flip[k].first + v] = (BYTE)(k + 1);
+    return TRUE;
+bad:
+    return Log("[%s] flip is not understood near '%.12s': first object, then x1 and picture:frames for each step", name, p), FALSE;
+}
+
+static void NsRingInstall(void)
+{
+    if (CodeIs(0x8241A010, 0x7D8802A6) && CodeIs(0x8241A018, 0x3981FF68) && CodeIs(0x8241A020, 0x9421FDF0) && CodeIs(0x824F65E8, 0x7D8802A6) && G32(NS_DANGER + 8) == 0x41200000)
+        InstallHook(T(0x8241A010), (DWORD)Hook_Walls, (DWORD)Tramp_Walls);
+    else Log("new stages: the game's code differs, no ring");
+    if (CodeIs(0x824F65E8, 0x7D8802A6) && CodeIs(0x824F65F0, 0x3981FF68) && CodeIs(0x824F65F8, 0x9421FEC0) && CodeIs(0x82510CEC, 0x9BDD001F))
+        InstallHook(T(0x824F65E8), (DWORD)Hook_Danger, (DWORD)Tramp_Danger);
+    else Log("new stages: the game's code differs, no explosions");
+    if (CodeIs(0x82544640, 0x7D8802A6) && CodeIs(0x8254464C, 0x9421FED0) && CodeIs(0x82544658, 0x396300FF) &&
+        G32(T(0x823C89F8)) >> 16 == 0x3D60 && G32(T(0x823C8A00)) >> 16 == 0x394B && G32(T(0x823C8A08)) >> 16 == 0x38EA)
+        InstallHook(T(0x82544640), (DWORD)Hook_Announce, (DWORD)Tramp_Announce);
+}
+
 /* the floor breaks (every frame, before the game's own counting of 120 + 90 frames 824FB948):
  * a fighter knocked down within the spot while both have half their life, the stage below loaded.
  * 1.13, as on the PS2: state 1 shakes the picture, state 2 drops the floor; the camera goes round both
@@ -549,6 +943,7 @@ static DWORD NsBreak(DWORD self)
 {
     NsStage *n = NsOf(G32(self + 0x20));
     DWORD p, flag = T(0x830CA7BF), t = G32(T(0x831017C4));
+    if (n && n->ring > 0.0f) NsRing(n);
     if (!n || !n->has_break) return 0;
     if (G8(flag)) {
         s_nsBreakT++;
@@ -751,6 +1146,7 @@ static void NsFrame(DWORD self)
         ((void (*)(DWORD, DWORD))T(0x82549A30))(G32(T(0x831A64E0)), 0);
     }
     ((VoidFn)T(0x82636ED0))();      /* 1.16: the fighters' shadow models into the shadow picture, for what NsStart named */
+    if (!G8(T(0x82FCCC3F))) s_nsTime++;
     there = G8(NS_FIGHTER(0) + 0x20) || G8(NS_FIGHTER(1) + 0x20);
     /* the fighters and the floor are there for a moment: the preview of the select screen has neither */
     s_nsLive = there ? s_nsLive + 1 : 0;
@@ -770,11 +1166,14 @@ static void NsDraw(DWORD self)
     float lift;
     if (!n || !G32(self + 4)) return;
     c = G32(self + 8);
+    NsFlipNow(n);
     broken = n->has_break && n->pieces && flag == 2;
     lift = broken ? 0.00125f * (float)t * (float)(t + 1) : 0.0f;     /* all else goes up while the fighters fall (3184C0) */
     for (k = 0; k < c; k++) {
         if (n->pieces && k >= n->piece0 && k < n->piece0 + n->pieces) continue;
         if (n->copies && k >= n->snow0 && k < n->snow0 + NS_FRAMES * n->copies) continue;
+        if (n->flipOf[k] && n->now[n->flipOf[k] - 1] != k) continue;
+        if (n->blast && k >= n->blast && k < n->blast + 16) continue;
         if (n->has_break && k == n->brk_obj) {
             if (broken) continue;
         } else if (n->has_break && (broken || n->lifted)) {
@@ -812,7 +1211,7 @@ static void NsDraw(DWORD self)
         }
     }
     if (n->ice && s_nsLive >= 30) NsMirror();
-    if (!n->copies || s_nsLive < 30 || n->snow0 + NS_FRAMES * n->copies > c) return;
+    if (n->snow0 + NS_FRAMES * n->copies > c || s_nsLive < 30 || (!n->copies && !n->blast)) return;
     fwd[0] = NsF(T(0x83033A74)) - NsF(T(0x830367CC)), fwd[1] = NsF(T(0x83036910)) - NsF(T(0x83031090)), fwd[2] = NsF(T(0x83031934)) - NsF(T(0x83031418));
     l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
     if (l < 0.001f) return;
@@ -820,6 +1219,8 @@ static void NsDraw(DWORD self)
     l = sqrtf(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
     if (l < 0.001f) return;
     right[0] = fwd[2] / l, right[1] = 0.0f, right[2] = -fwd[0] / l;
+    NsBlastDraw(n, c, right);
+    if (!n->copies) return;
     up[0] = fwd[1] * right[2], up[1] = fwd[2] * right[0] - fwd[0] * right[2], up[2] = -fwd[1] * right[0];
     memset(used, 0, sizeof used);
     for (k = 0; k < NS_PUFFS; k++) {
@@ -951,6 +1352,8 @@ static void NsInstall(void)
         WriteCode(T(0x824F8F48), 0x3D600000 | ha), WriteCode(T(0x824F8F4C), 0x396B0000 | (a & 0xFFFF));
         WriteCode(T(0x824F9000), 0x3D600000 | ha), WriteCode(T(0x824F9004), 0x396B0000 | (a & 0xFFFF));
     }
+    for (i = 0; i < s_nsN && s_ns[i].ring == 0.0f; i++) ;
+    if (i < s_nsN) NsRingInstall();
     __sync();
     s_nsOn = TRUE;
 }

@@ -8,6 +8,7 @@
 
 /* ---- pictures: sprites 1 - 4 and 5+ of the plugin's slot */
 #define VW_SIZE 448
+static volatile BOOL s_glRun;                   /* the gallery's thread (gallery.c), its pictures use the same places */
 enum { SP_FONT, SP_PIC, SP_THUMB, SP_VIEW, SP_VIEW2, SP_VIEW3, SP_NIK, SP_NIK2, SP_ROOM, SP_NEWS, SP_ART };
 #define ROOM_PITCH 608  /* NK_RW, a multiple of 32 */
 #define PIC_THUMB (PIC_GLYPH + 1)
@@ -305,27 +306,32 @@ static BOOL MdThread(DWORD(WINAPI *fn)(LPVOID), DWORD stack, int prio, DWORD hw)
     return TRUE;
 }
 
-/* the main menu's icon of MODS: the one of Zack's Shop (spLvmodW.xpr, picture 26), as one more picture of the
- * main menu's icons (sprite slot 5; MainMenuInstall made room). The old one stays if it cannot be read */
+/* the main menu's icons of MODS and GALLERY: Zack's Shop (spLvmodW.xpr, picture 26) and the gallery of DOA2 Ultimate (GlIcon), as two
+ * more pictures of the main menu's icons (sprite slot 5; MainMenuInstall made room). The old ones stay if they cannot be read */
+static BOOL GlIcon(DWORD *rec);
 static void MenuIconLoad(void)
 {
     static const BYTE want[1] = {26};
-    static ArtRec rec[1];
+    static ArtRec rec[IC_OWN];
     static BOOL done;
-    if (done || !s_mmIcon) return;
+    BOOL have[IC_OWN];
+    DWORD k;
+    if (done || !s_mmIcon || !s_picReady) return;
     done = TRUE;
-    if (!ArtLoad("spLvmodW.xpr", want, 1, rec) || !rec[0].pal[0]) {
-        Log("main menu: the shop's icon was not read, MODS keeps the tools");
-        return;
-    }
-    s_icHandles[IC_SPRITES * 2] = (DWORD)rec[0].tex, s_icHandles[IC_SPRITES * 2 + 1] = (DWORD)rec[0].pal;
+    have[0] = ArtLoad("spLvmodW.xpr", want, 1, rec) != NULL && rec[0].pal[0];
+    have[1] = GlIcon(rec[1].tex);
+    for (k = 0; k < IC_OWN; k++) s_icHandles[(IC_SPRITES + k) * 2] = (DWORD)rec[k].tex, s_icHandles[(IC_SPRITES + k) * 2 + 1] = rec[k].pal[0] ? (DWORD)rec[k].pal : 0;
     __sync();
-    s_mmItems[15 * 7 + 3] = s_mmItems[15 * 7 + 4] = 5 << 16 | IC_RECTS;
-    Log("main menu: MODS has the shop's icon");
+    for (k = 0; k < IC_OWN; k++) {      /* the menu may be on the screen already: its entries stay, only what they show changes */
+        short *r = s_icRects + (IC_RECTS + k) * 6;
+        if (have[k]) r[0] = r[1] = 0, r[2] = r[3] = 128, *(DWORD *)(r + 4) = 5 << 16 | (IC_SPRITES + k);
+    }
+    Log("main menu: the icons of MODS and GALLERY: %s, %s", have[0] ? "read" : "not read", have[1] ? "read" : "no memory");
 }
 
 /* plugin thread, every loop */
 static void SvService(void);
+static void GalleryService(void);
 static void ModsService(void)
 {
     DWORD job = s_mdJob;
@@ -335,7 +341,7 @@ static void ModsService(void)
         s_mdJob = JOB_NONE;
         ModsRun(job);
     }
-    if (s_mdOpen && !s_mdNet && !s_updRun) {
+    if (s_mdOpen && !s_mdNet && !s_updRun && !s_glRun) {
         s_mdNet = TRUE;
         if (!MdThread(NetThread, 0x10000, THREAD_PRIORITY_NORMAL, 4)) {
             Log("mods: no thread for the network");
@@ -347,6 +353,7 @@ static void ModsService(void)
         s_vwRun = TRUE;
         if (!MdThread(ViewThread, 0x10000, THREAD_PRIORITY_BELOW_NORMAL, 4)) s_vwRun = FALSE, s_vwOpen = FALSE;
     }
+    GalleryService();
     MenuIconLoad();
 }
 

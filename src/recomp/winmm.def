@@ -1,0 +1,5 @@
+LIBRARY winmm
+EXPORTS
+  timeBeginPeriod=My_timeBeginPeriod
+  timeEndPeriod=My_timeEndPeriod
+  PlaySoundW=My_PlaySoundW

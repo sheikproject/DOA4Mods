@@ -2,7 +2,7 @@
  * scaled down to fit a box. Plain C over CoreAlloc / CoreFree; tools/test_modcore.c runs it on the
  * PC. The data comes from the network: every read and index is checked. */
 #define JPG_MAX_SIDE 4096
-#define JPG_MAX_PIXELS 1600000
+#define JPG_MAX_PIXELS 2100000      /* 1920 x 1080 */
 
 typedef struct { int maxcode[18], valptr[17]; BYTE vals[256]; BYTE ok; } JpgHuff;
 typedef struct {

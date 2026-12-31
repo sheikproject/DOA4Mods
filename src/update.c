@@ -22,7 +22,11 @@
 #define SM_LINES 600
 
 /* each version of the plugin only runs in the installation it is made for */
-#if defined DOA4_XENIA
+#if defined DOA4_RECOMP
+#define UPD_NAME "PC Recomp"
+#define UPD_WHERE "the PC Recomp"
+#define UPD_RESTART "Close the game and start it again to use it."
+#elif defined DOA4_XENIA
 #define UPD_NAME "Xenia"
 #define UPD_WHERE "Xenia"
 #define UPD_RESTART "Close the game and start it again to use it."
@@ -105,6 +109,7 @@ static UpdLine *s_smLine;            /* SM_LINES: the text of s_updLine again, i
 static volatile DWORD s_smLines;
 static volatile BOOL s_mdNet;
 static BOOL MdThread(DWORD(WINAPI *fn)(LPVOID), DWORD stack, int prio, DWORD hw);
+static volatile BOOL s_glNetRun;          /* gallery.c uses the connection */
 static volatile BOOL s_nwRun, s_nwDone;   /* news.c */
 static volatile DWORD s_nwSeen;
 static DWORD s_nwTries;
@@ -183,7 +188,7 @@ static void UpdService(void)
     if (s_mdOpen && s_updRun && s_upd == UP_CHECK) s_netStop = TRUE;   /* MODS needs the connection */
     NewsService();
     if (s_updSave) s_updSave = FALSE, UpdStateWrite();
-    if (s_updWant && !s_updRun && !s_mdNet && !s_mdOpen) {
+    if (s_updWant && !s_updRun && !s_mdNet && !s_mdOpen && !s_glNetRun) {
         s_updRun = TRUE;
         if (!MdThread(UpdThread, 0x10000, THREAD_PRIORITY_NORMAL, 4)) {
             UpdFail("There is not enough free memory");
@@ -246,11 +251,13 @@ static void UpdInput(WORD b, WORD pressed)
         if (s_updTop < 0) s_updTop = 0;
     }
     if (pressed & XINPUT_GAMEPAD_A) {
+#ifndef DOA4_RECOMP
         if ((s_upd == UP_SHOW && s_updNew) || s_upd == UP_BAD) {
             s_netDone = s_netTotal = 0;
             UpdAsk(2, UP_GET);
             return;
         }
+#endif
         if (s_upd == UP_FAIL) {
             s_updHand = TRUE;
             UpdAsk(1, UP_CHECK);
@@ -326,7 +333,12 @@ static void UpdSmall(void)
         what = v, col = 0xFF7CFC7C;
     } else if (list && s_updNew) {
         _snprintf(v, sizeof v, "New version: %s", s_updVer);
-        what = v, col = strcmp(s_updSkip, s_updVer) ? COL_SEL : 0xFFB8C4C8, go = "Update";
+        what = v, col = strcmp(s_updSkip, s_updVer) ? COL_SEL : 0xFFB8C4C8, 
+#ifdef DOA4_RECOMP
+            go = "Open";
+#else
+            go = "Update";
+#endif
     } else if (list) what = "You have the newest version", col = 0xFF7CFC7C;
     else if (state == UP_FAIL) what = s_updOff && !s_updHand ? "The update check is turned off" : "Could not look for updates", go = "Check again";
     v[sizeof v - 1] = 0;
@@ -385,7 +397,11 @@ static void UpdDraw(void)
         }
         if (s_updTop > 0) SprQuad(PM_ARROW + 1, UP_X + UP_W - 40, UP_Y + 76, 0.8f, 0.8f, 0xFFFFFFFF);
         if (s_updTop + UP_ROWS < (int)n) SprQuad(PM_ARROW, UP_X + UP_W - 40, UP_Y + 76 + (UP_ROWS - 1) * UP_ROW, 0.8f, 0.8f, 0xFFFFFFFF);
+#ifdef DOA4_RECOMP
+        if (s_updNew) UpdText(x, UP_Y + UP_H - 44, "Install it with the Mod Manager.", 0xFFFFFFFF, 0.75f);
+#else
         if (s_updNew) UpdButtons(get, 3);
+#endif
         else UpdButtons(again + 1, 1);
         return;
     }

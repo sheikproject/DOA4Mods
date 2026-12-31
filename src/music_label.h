@@ -28,6 +28,13 @@ static const LabelPiece MUSIC_LABEL[11] = {{0, 0, 7}, {168, 416, 28}, {6, 224, 1
 #define MODS_LABEL_DONE_Y 464
 #define MODS_LABEL_DONE_V 0x94
 static const LabelPiece MODS_LABEL[9] = {{0, 0, 7}, {168, 416, 28}, {52, 0, 1}, {53, 0, 23}, {130, 416, 1}, {131, 416, 23}, {291, 0, 1}, {292, 0, 24}, {127, 0, 7}};
+#define GALLERY_LABEL_W 180
+#define GALLERY_LABEL_X 312
+#define GALLERY_LABEL_Y 416
+#define GALLERY_LABEL_DONE_X 402  /* a texel that is this once copied */
+#define GALLERY_LABEL_DONE_Y 432
+#define GALLERY_LABEL_DONE_V 0xFE
+static const LabelPiece GALLERY_LABEL[3] = {{0, 0, 7}, {306, 96, 166}, {127, 0, 7}};
 #define MUSIC_TITLE_W 166
 #define MUSIC_TITLE_X 0
 #define MUSIC_TITLE_Y 226
@@ -42,6 +49,13 @@ static const LabelPiece MUSIC_TITLE[9] = {{2, 0, 41}, {0, 65535, 4}, {420, 84, 3
 #define MODS_TITLE_DONE_Y 240
 #define MODS_TITLE_DONE_V 0xF6
 static const LabelPiece MODS_TITLE[7] = {{2, 0, 41}, {0, 65535, 4}, {46, 0, 33}, {0, 65535, 4}, {82, 0, 33}, {0, 65535, 4}, {172, 0, 33}};
+#define GALLERY_TITLE_W 261
+#define GALLERY_TITLE_X 330
+#define GALLERY_TITLE_Y 226
+#define GALLERY_TITLE_DONE_X 478  /* a texel that is this once copied */
+#define GALLERY_TITLE_DONE_Y 240
+#define GALLERY_TITLE_DONE_V 0x72
+static const LabelPiece GALLERY_TITLE[13] = {{573, 0, 34}, {0, 65535, 4}, {70, 84, 36}, {0, 65535, 4}, {244, 0, 31}, {0, 65535, 4}, {244, 0, 31}, {0, 65535, 4}, {208, 0, 33}, {0, 65535, 4}, {182, 84, 34}, {0, 65535, 4}, {107, 84, 38}};
 #define MUSIC_HEAD_W 172
 #define MUSIC_HEAD_X 336
 #define MUSIC_HEAD_Y 364

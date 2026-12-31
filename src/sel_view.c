@@ -57,7 +57,7 @@ static void SvDrop(void)
     if (!s_svHeld) return;
     s_num_mat = s_svMat0, s_num_looks = s_svLook0;
     for (k = 0; k < 2 && s_svBase + k < MAX_COSTUMES; k++)
-        s_look_idx[c][s_svBase + k] = 0, s_look_flag[(c << 7) + s_svBase + k] = 0, s_entry_sec[c][s_svBase + k] = 0;
+        s_look_idx[c][s_svBase + k] = 0, s_look_flag[(c << 8) + s_svBase + k] = 0, s_entry_sec[c][s_svBase + k] = 0;
     s_svHeld = FALSE;
 }
 
@@ -76,7 +76,7 @@ static BOOL SvBuild(const char *name, const char *head)
         return MmFail("this fighter has too many costumes");
     }
     for (i = s_svMat0; i < s_num_mat; i++) if (s_mat[i].chr == c && s_mat[i].idx == idx) s_mat[i].chr = 0xFF;
-    s_look_idx[c][idx] = 0, s_look_flag[(c << 7) + idx] = 0;
+    s_look_idx[c][idx] = 0, s_look_flag[(c << 8) + idx] = 0;
     s_num_looks = s_svLook0 + (idx != s_svBase);   /* one Alpha look per entry */
     map = s_map_len[c], cos = s_costumes[c], secs = s_num_secs;
     s_list_len[c] = (BYTE)idx;

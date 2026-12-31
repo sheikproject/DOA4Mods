@@ -146,6 +146,9 @@ static BOOL UpdParse(char *b)
     p = b + sizeof head - 1, n = (DWORD)strcspn(p, "\n");
     if (n >= sizeof ver) return UpdFail("The update information is damaged or not genuine");
     memcpy(ver, p, n), ver[n] = 0;
+#ifdef DOA4_RECOMP       /* the Mod Manager puts it into the Recomp, there is no file for it here */
+    return UpdNumber(ver) ? (strcpy(s_updVer, ver), TRUE) : UpdFail("There is no update for this kind of install");
+#endif
     p = strstr(b, "\n" UPD_KIND " ");
     if (!UpdNumber(ver) || !p) return UpdFail("There is no update for this kind of install");
     s_updSize = strtoul(p + sizeof UPD_KIND + 1, &p, 10);

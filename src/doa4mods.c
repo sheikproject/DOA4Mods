@@ -27,14 +27,19 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.31"
+#define PLUGIN_VERSION  "1.32"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
 /* DOA4_XENIA: Xenia's own plugin loader (plugins\544307D1\plugins.toml) loads it and holds
  * the game's main thread until DllMain returns. Never for a console. */
+#ifdef DOA4_RECOMP       /* the same, run inside the PC Recomp (plugin\recomp): own way to the internet, no update of itself */
+#define LOADED_BY "PC Recomp"
+#define UPD_KIND "recomp"
+#else
 #define LOADED_BY "Xenia plugin"
 #define UPD_KIND "xenia"
+#endif
 #define THREAD_FLAGS 0
 #elif defined(DOA4_TITLE)
 #define LOADED_BY "loaded by the patched default.xex"
@@ -51,8 +56,8 @@
 #define NUM_CHARS       25
 #define NUM_SAVE_CHARS  23
 #define NUM_GAME_FILES  1640
-#define MAX_COSTUMES    96
-#define MAX_COSTUME_MAP 128
+#define MAX_COSTUMES    250   /* list entries of a fighter, one for each hairstyle (1.32, was 96). The game keeps the number in a byte, FF = none */
+#define MAX_COSTUME_MAP 250
 #define SECTOR          2048
 #define FILE_NONE       0xFFFF
 #define READ_MARKER     0xD0A40001u   /* stored where the CRI handle goes */
@@ -582,7 +587,7 @@ static ModFile *s_files;  /* MAX_MOD_FILES, allocated in MainThread (0.73: keeps
 static DWORD s_num_files;
 
 /* per character: copies of the game's tables with the new costumes appended */
-static WORD s_list[NUM_CHARS][MAX_COSTUMES * 4];
+static WORD (*s_list)[MAX_COSTUMES * 4];  /* NUM_CHARS each, with s_look_idx, s_entry_sec and s_look_flag allocated in MainThread (the image size limit) */
 static BYTE s_map[NUM_CHARS][MAX_COSTUME_MAP];
 static BYTE s_hair[NUM_CHARS][MAX_COSTUMES];
 static BYTE s_list_len[NUM_CHARS], s_map_len[NUM_CHARS], s_costumes[NUM_CHARS];
@@ -597,6 +602,8 @@ static BYTE CosCount(DWORD c) { return v_costumes[c]; }
 static BYTE s_cosNew[NUM_CHARS];   /* costumes saved during this character select: last until the next one */
 static BOOL s_opt_tabs = TRUE;     /* costume_tabs = 1: the costumes sorted by game on character select */
 static BOOL s_opt_intro;           /* skip_intro = 1: no movie when the game starts */
+static BOOL s_opt_dirt;            /* dirty_fighters = 1: falls make them dirty (dirt.c) */
+static BOOL s_opt_wet;             /* wet_fighters = 1: water makes fighters wet (wet.c) */
 static BYTE s_hid_cos[NUM_CHARS], s_hid_map[NUM_CHARS], s_hid_n[NUM_CHARS];  /* first select costume, first map entry, count */
 static volatile BOOL s_vis_dirty;
 static BYTE s_modded[NUM_CHARS];
@@ -702,17 +709,18 @@ typedef struct Costume {
  * s_look_idx[char][costume] = 1 + index into s_look_*, 0 = none. */
 #define ALPHA_CHAR 16
 #define MAX_LOOKS  1024
-static WORD s_look_idx[NUM_CHARS][MAX_COSTUMES];
+static WORD (*s_look_idx)[MAX_COSTUMES];
 static DWORD s_num_looks;
 static BYTE s_look_colors[MAX_LOOKS];  /* 1: own tint/refract, 0: Alpha's retail values */
 static float (*s_look_tint)[4], (*s_look_refract)[4];  /* MAX_LOOKS, on the heap (the image size limit) */
-/* read by the CHR_CostumeSetup stub: [(char << 7) + costume] = 1 when a costume of another
+/* read by the CHR_CostumeSetup stub: [(char << 8) + costume] = 1 when a costume of another
  * character is drawn with her pass (Alpha herself is recognised by her char id) */
-static BYTE s_look_flag[32 * 128 + 256];
+static BYTE *s_look_flag;
+#define LOOK_FLAGS (32 * 256)
 /* the section of doa4lr.ini a list entry came from (the color editor copies it):
  * s_entry_sec[char][list index] = 1 + index into s_sec_names, 0 = a game costume */
 #define MAX_SECS 2048
-static WORD s_entry_sec[NUM_CHARS][MAX_COSTUMES];
+static WORD (*s_entry_sec)[MAX_COSTUMES];
 static char (*s_sec_names)[48];  /* MAX_SECS, on the heap (the image size limit) */
 static DWORD s_num_secs;
 static BOOL s_look_other;
@@ -1000,7 +1008,7 @@ static BOOL AddCostume(const Costume *c)
         if (look) {
             s_look_idx[id][idx] = (WORD)(li + 1);
             if (id != ALPHA_CHAR) {
-                s_look_flag[(id << 7) + idx] = 1;
+                s_look_flag[(id << 8) + idx] = 1;
                 s_look_other = TRUE;
             }
         }
@@ -1093,14 +1101,14 @@ static BOOL s_opt_tag_stages;  /* tag_all_stages = 1 */
  * plays the theme table 821E4388 (u32 per char id: 0x80000000 | the song's place in the
  * bank's cue names sorted by name); a song is kept by its cue name. */
 #define BGM_CHARS  25
-#define BGM_EXTRA  3                         /* main_menu, demo, training (after the characters) */
+#define BGM_EXTRA  4                         /* main_menu, demo, training, gallery (after the characters) */
 #define BGM_SLOTS  (BGM_CHARS + BGM_EXTRA)
 #define BGM_ALL    (BGM_SLOTS + BGM_CHARS)   /* then the characters again: their remixes, which only play in The Crash Club */
 #define MAX_SONGS  512
 static const char *const BGM_KEY[BGM_ALL] = {
     "zack", "tina", "jannlee", "ein", "hayabusa", "kasumi", "genfu", "helena", "leon", "bass", "kokoro", "hayate",
     "leifang", "ayane", "eliot", "lamariposa", "alpha152", "tengu", "spartan458", "bradwong", "christie", "hitomi",
-    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training",
+    "npc", "kasumi_alpha", "bayman", "main_menu", "demo", "training", "gallery",
     "zack_remix", "tina_remix", "jannlee_remix", "ein_remix", "hayabusa_remix", "kasumi_remix", "genfu_remix", "helena_remix",
     "leon_remix", "bass_remix", "kokoro_remix", "hayate_remix", "leifang_remix", "ayane_remix", "eliot_remix", "lamariposa_remix",
     "alpha152_remix", "tengu_remix", "spartan458_remix", "bradwong_remix", "christie_remix", "hitomi_remix", "npc_remix",
@@ -1113,7 +1121,7 @@ static const DWORD BGM_SITE[] = {0x824A51CC, 0x824A52E4, 0x824A5A58, 0x824AE5FC,
 static const BYTE BGM_SITE_SLOT[] = {0, 0, 0, 0, 0, 0, 0, 1, 2};
 static const DWORD BGM_SITE_WORD[] = {0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F, 0x6063001F,
                                       0x6063000A, 0x616B0022};
-static const BYTE BGM_EXTRA_ID[BGM_EXTRA] = {0x1F, 0x0A, 0x22};
+static const BYTE BGM_EXTRA_ID[BGM_EXTRA] = {0x1F, 0x0A, 0x22, 0x25};
 static BYTE s_bgmSiteOk[sizeof BGM_SITE / 4];
 /* 0.85: the opening demos are scripts (pointer table 82C9F6C0): command 04150C77 + bgm id, the only three
  * in the game, all bgm_eat (0.84 patched only 8244F9D8, the log showed the demo still playing 8000000A) */
@@ -2915,9 +2923,11 @@ static long ParseManifest(char *p, BOOL add)
                       : !_stricmp(key, "tag_all_stages")  ? &s_opt_tag_stages
                       : !_stricmp(key, "costume_tabs")    ? &s_opt_tabs
                       : !_stricmp(key, "skip_intro")      ? &s_opt_intro
+                      : !_stricmp(key, "wet_fighters")    ? &s_opt_wet
+                      : !_stricmp(key, "dirty_fighters")  ? &s_opt_dirt
                       : !_stricmp(key, "keep_debris")     ? &s_opt_debris : NULL;
             if (!opt)
-                return Log("[options] unknown key %s (hidden_costumes, tag_all_stages, keep_debris, alpha_select, trace, costume_rows, costume_tabs, skip_intro)",
+                return Log("[options] unknown key %s (hidden_costumes, tag_all_stages, keep_debris, alpha_select, trace, costume_rows, costume_tabs, skip_intro, wet_fighters, dirty_fighters)",
                            key), -1;
             if (!ParseBool(val, opt)) return Log("[options] %s must be 0 or 1", key), -1;
             continue;
@@ -3047,7 +3057,7 @@ static long LoadManifest(void)
 {
     DWORD size, i;
     long added;
-    s_opt_alpha = s_opt_trace = s_opt_hidden = s_opt_tag_stages = s_opt_debris = FALSE;
+    s_opt_alpha = s_opt_trace = s_opt_hidden = s_opt_tag_stages = s_opt_debris = s_opt_wet = s_opt_dirt = FALSE;
     s_opt_cos_rows = 10;
     s_opt_vmusic = VM_PLAYLIST;
     s_num_mat = 0;
@@ -4539,6 +4549,8 @@ static void FlushTrace(void)
             else if (e->a == 2) Log("%8u editor: closed", e->tick);
             else if (e->a == 3) Log("%8u editor: font at %08X (physical %08X)", e->tick, e->b, e->c);
             else if (e->a == 0xC05 && e->b >= 100) Log("%8u costume labels: COS. 11 - %u made (%08X)", e->tick, e->b - 90, e->c);
+            else if (e->a == 0xD2) Log("%8u dirt: the kept colours at %08X were written over (%08X, sum %08X), they are not put back", e->tick, e->b, e->c, e->d);
+            else if (e->a == 0xD1) Log("%8u dirt: player %u, %u textures, %u bytes%s", e->tick, e->b, e->c, e->d, e->d ? "" : ": no memory");
             else if (e->a == 0xC05) Log("%8u costume labels: the select picture is another one (texel %u), COS. 10 for all", e->tick, e->b);
             else Log("%8u editor: no memory for the font, no editor", e->tick);
             break;
@@ -4674,11 +4686,13 @@ static void ReportUnfit(void)
     s_unfit[0] = 0;
 }
 
+static void DirtClean(DWORD p);          /* dirt.c */
 static DWORD LoadUpdateSplit(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
     DWORD r, tbl = 0, sm = 0, sc = 0;
     if (p < 4 && G8(G_LOAD_STATE + p * 0x2C) == 0) {
         DWORD chr = G8(G_LOAD_STATE + p * 0x2C + 3), cos = G8(G_LOAD_STATE + p * 0x2C + 4), list;
+        DirtClean(p);
         if (chr < NUM_CHARS && s_split_char[chr] && (list = G32(G_CHAR_FILE_TABLE + chr * 8 + 4)) != 0) {
             WORD body = G16(list + cos * 8), bcat = G16(list + cos * 8 + 2);
             WORD part = G16(list + cos * 8 + 4), pcat = G16(list + cos * 8 + 6);
@@ -4720,6 +4734,7 @@ static DWORD LoadUpdateSplit(DWORD p, DWORD b, DWORD c, DWORD d, DWORD e, DWORD 
 static DWORD Hook_ChrRequest(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
     Trace(TRACE_CHR_REQUEST, a & 0xFF, b & 0xFF, c & 0xFF, 0);
+    DirtClean(a & 0xFF);
     /* a fighter drawn as Alpha-152 is about to unload her model: sparks off first */
     if (s_sparks_on && (a & 0xFF) < 4 && G8(G_DRAWN_CHAR + (a & 0xFF) * 8) == ALPHA_CHAR &&
         ((b & 0xFF) != G8(G_LOAD_STATE + (a & 0xFF) * 0x2C + 3) || (c & 0xFF) != G8(G_LOAD_STATE + (a & 0xFF) * 0x2C + 4)))
@@ -5654,7 +5669,7 @@ static void MenuReset(void);
 static void ResetState(void)
 {
     MenuReset();
-    memset(s_entry_sec, 0, sizeof s_entry_sec);
+    memset(s_entry_sec, 0, NUM_CHARS * sizeof *s_entry_sec);
     s_num_secs = 0;
     s_num_mat = 0;
     memset(s_cos_first, 0, sizeof s_cos_first);
@@ -5664,8 +5679,8 @@ static void ResetState(void)
     s_story_on = FALSE;
     s_pending_story_set = 0xFF;
     memset(s_modded, 0, sizeof s_modded);
-    memset(s_look_idx, 0, sizeof s_look_idx);
-    memset(s_look_flag, 0, sizeof s_look_flag);
+    memset(s_look_idx, 0, NUM_CHARS * sizeof *s_look_idx);
+    memset(s_look_flag, 0, LOOK_FLAGS);
     s_num_looks = 0;
     s_look_other = FALSE;
     s_cw_init = s_cw_stopped = FALSE;
@@ -5780,7 +5795,7 @@ static void LookSync(void)
             chr != G8(G_DRAWN_CHAR + s * 8) || (chr == 5 && cos == 9) || s == s_edLivePlayer)
             continue;   /* (5, 9: the game's own exception) */
         want = 0;
-        if (s_look_flag[(chr << 7) + cos])
+        if (s_look_flag[(chr << 8) + cos])
             for (p = 0; p < 2; p++) {
                 DWORD su = G_FIGHTER_SETUP + p * 0x9C, rec = PartnerRec(p);
                 if (G8(su + 0x60) && G8(su + 0x61) == s && (s < 2 || s_partnerOk)) want = 1;
@@ -6033,8 +6048,8 @@ static void CosLabelsBuild(void)
                 DWORD sx = y >= 6 && y < 20 && x >= 63 && x < 85 ? 85 : x;  /* without its number */
                 mem[TiledOff8(ox + x, oy + y, 512)] = src[TiledOff8(106 + sx, 103 + y, 512)];
             }
-        for (i = 0; i < 2; i++) {
-            DWORD d = i ? num % 10 : num / 10;
+        for (i = num < 100 ? 1 : 0; i < 3; i++) {
+            DWORD d = i == 2 ? num % 10 : i ? num / 10 % 10 : num / 100;
             const short *g = COS_DIGIT[d];
             for (y = 6; y < 20; y++)
                 for (x = 0; x < (DWORD)g[2]; x++)
@@ -6421,6 +6436,8 @@ static DWORD Hook_SelUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f
  * A fight's scene code sets it in the same window. */
 static void MatService(void);
 static void PictureStep(void);
+static void WetOff(void);
+static void WetOn(void);
 
 static DWORD Hook_EffUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
 {
@@ -6436,7 +6453,9 @@ static DWORD Hook_EffUpdate(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f
         ((Fn8)T(0x8245D460))(99999, 0, 0, 0, 0, 0, 0, 0);
         if (!logged) logged = 1, SelStep(13, 0);
     }
+    WetOff();
     MatService();  /* material = lines on loaded costumes, the material editor's flashing part */
+    WetOn();
     return r;
 }
 
@@ -6599,15 +6618,14 @@ static BOOL InstallLookStubs(void)
         n = 0;
         w[n++] = Cmplwi6(s->reg, 0x10);          /* Alpha herself */
         if (s->kind == 0) {
-            /* r6 = slot < 2 ? s_look_flag[(char << 7) + costume] : 0 */
+            /* r6 = slot < 2 ? s_look_flag[(char << 8) + costume] : 0 */
             w[n++] = 0;                          /* beq -> back, set below */
             w[n++] = 0x38C00000;                 /* li r6, 0 */
             w[n++] = Cmplwi6(31, 1);             /* cmplwi cr6, r31, 1 */
             w[n++] = 0;                          /* bgt -> test, set below */
             w[n++] = 0x3D800000 | (table >> 16); /* lis r12, table@h */
             w[n++] = 0x618C0000 | (table & 0xFFFF);  /* ori r12, r12, table@l */
-            w[n++] = 0x55463D30;                 /* rlwinm r6, r10, 7, 20, 24: (char & 31) << 7. 1.20: was << 6, so costume 65 of a
-                                                  * character with many (Kasumi) gave the next one (Gen Fu) the look */
+            w[n++] = 0x554644EE;                 /* rlwinm r6, r10, 8, 19, 23: (char & 31) << 8 */
             w[n++] = 0x7CC63A14;                 /* add r6, r6, r7 (costume) */
             w[n++] = 0x7CCC30AE;                 /* lbzx r6, r12, r6 */
             w[n++] = Cmplwi6(6, 1);              /* test: cmplwi cr6, r6, 1 */
@@ -7263,7 +7281,7 @@ static long PatchGame(void)
     /* the stubs read each slot's Alpha flag: the editor sets it live on any costume */
     if (!InstallLookStubs()) {
         /* the costumes still load, with their normal look */
-        memset(s_look_flag, 0, sizeof s_look_flag);
+        memset(s_look_flag, 0, LOOK_FLAGS);
     }
     for (i = 0; i < s_num_looks && !s_look_colors[i]; i++) {}
     {
@@ -7314,19 +7332,30 @@ static DWORD WINAPI MainThread(LPVOID param)
     (void)param;
     /* big tables on the heap: the plugin image must end before RB3ELoader (0x91C60000) */
     s_files = (ModFile *)MemAlloc(MAX_MOD_FILES * sizeof *s_files);
+    s_list = (WORD (*)[MAX_COSTUMES * 4])MemAlloc(NUM_CHARS * sizeof *s_list);
+    s_look_idx = (WORD (*)[MAX_COSTUMES])MemAlloc(NUM_CHARS * sizeof *s_look_idx);
+    s_entry_sec = (WORD (*)[MAX_COSTUMES])MemAlloc(NUM_CHARS * sizeof *s_entry_sec);
+    s_look_flag = (BYTE *)MemAlloc(LOOK_FLAGS);
     s_look_tint = (float (*)[4])MemAlloc(MAX_LOOKS * sizeof *s_look_tint);
     s_look_refract = (float (*)[4])MemAlloc(MAX_LOOKS * sizeof *s_look_refract);
     s_mp = (MatPart *)MemAlloc(MAX_MAT_PARTS * sizeof *s_mp);
+    s_wetMesh = (WetMesh *)MemAlloc(WET_MESHES * sizeof *s_wetMesh);
+    DirtInit();
     s_touch = (MatTouch (*)[MAT_TOUCH])MemAlloc(4 * MAT_TOUCH * sizeof(MatTouch));
     s_fences = (FenceParams (*)[30])MemAlloc(MAX_STAGES * 30 * sizeof(FenceParams));
     s_debris = (DebrisParams (*)[32])MemAlloc(MAX_STAGES * 32 * sizeof(DebrisParams));
     s_sec_names = (char (*)[48])MemAlloc(MAX_SECS * 48);
     s_moves = (MoveParams (*)[16])MemAlloc(MAX_STAGES * 16 * sizeof(MoveParams));
     s_saveMat = (MatLine *)MemAlloc(MAX_MAT_PARTS * sizeof *s_saveMat);
-    if (!s_saveMat || !s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves || !s_look_tint || !s_look_refract) {
+    if (!s_saveMat || !s_files || !s_mp || !s_touch || !s_fences || !s_debris || !s_sec_names || !s_moves || !s_look_tint || !s_look_refract || !s_list || !s_look_idx ||
+        !s_entry_sec || !s_look_flag) {
         s_patched = 1;
         return 0;
     }
+    memset(s_list, 0, NUM_CHARS * sizeof *s_list);
+    memset(s_look_idx, 0, NUM_CHARS * sizeof *s_look_idx);
+    memset(s_entry_sec, 0, NUM_CHARS * sizeof *s_entry_sec);
+    memset(s_look_flag, 0, LOOK_FLAGS);
     memset(s_moves, 0, MAX_STAGES * 16 * sizeof(MoveParams));
     memset(s_sec_names, 0, MAX_SECS * 48);
     memset(s_fences, 0, MAX_STAGES * 30 * sizeof(FenceParams));
@@ -7393,6 +7422,7 @@ run:
             if (param) return 0;         /* Xenia: DllMain's one pass */
             ServeRead();
             ReportUnfit();
+            FireReport();
             if (done && !ignored) MenuService();
             if (s_story_on) UpdateStoryShadows();
             FlushTrace();

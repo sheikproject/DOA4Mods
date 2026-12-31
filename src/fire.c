@@ -63,32 +63,83 @@ static BOOL Taunting(DWORD side)
     return FALSE;
 }
 
-/* The state of the taunt effects: 0 off, 1 on, 3 on with the second picture. For Zack it is the game's own, untouched. The game has
- * none for the others, so theirs follows his: each taunt turns it on or off, a little after it began as in his scripts, and when a
+/* What the fighters with effects do, for the log ("trace = 1"): the first moves and every change of an effect */
+typedef struct { BYTE slot, chr, kind, what; WORD move, frame; } FireLine;         /* what: 0 a move, 1 a taunt, 2 effects off, 3 on */
+static volatile FireLine s_fireLine[96];
+static volatile DWORD s_fireLines;
+static DWORD s_fireSaid;
+typedef struct { DWORD stamp; WORD move, count; short frame; } FireMove;           /* the move of each fighter, frames since it began */
+static FireMove s_fireMove[4];
+
+static void FireNoteLine(DWORD slot, DWORD kind, DWORD what, const FireMove *t)
+{
+    volatile FireLine *l = &s_fireLine[s_fireLines];
+    if (s_fireLines >= 96 || !what && s_fireLines >= 48) return;
+    l->slot = (BYTE)slot, l->chr = G8(T(0x8302BB36) + slot * 8), l->kind = (BYTE)kind, l->what = (BYTE)what, l->move = t->move, l->frame = t->count;
+    __lwsync();
+    s_fireLines++;
+}
+
+static void FireReport(void)            /* the plugin's thread */
+{
+    static const char *const WHAT[4] = {"move", "taunt", "effects off, move", "effects on, move"};
+    for (; s_fireSaid < s_fireLines; s_fireSaid++) {
+        volatile FireLine *l = &s_fireLine[s_fireSaid];
+        if (s_opt_trace) Log("taunt effects: fighter %u (character %u) %s %u, kind %u, frame %u", l->slot, l->chr, WHAT[l->what & 3], l->move, l->kind, l->frame);
+    }
+}
+
+/* An effect for attacks (1.32, the record's halfword 2E is 1): on from the start of a strike until its last frame that can hit, and
+ * during a whole throw. Section 20 of the moves has the frames: first hit, how many, or a throw's length. */
+static BOOL Attacking(DWORD s, const FireMove *t)
+{
+    DWORD k = G8(s + 0x37), list = G32(T(0x830AD870) + G8(s + 0x98) * 0x84 + 0x50), q = list + t->move * 16;
+    if (!t->move || t->move >= 1024 || !list || !MmIsAddressValid((void *)q)) return FALSE;
+    if (k == 2 || k == 3 || k == 16) return t->count <= G16(q) + G16(q + 2) + 2u;
+    return (k == 4 || k == 6) && t->count <= G16(q);
+}
+
+/* The state of an effect: 0 off, 1 on, 3 on with the second picture. Taunt effects: for Zack it is the game's own, untouched. The game
+ * has none for the others, so theirs follows his: each taunt turns it on or off, a little after it began as in his scripts, and when a
  * fight is decided the loser's goes out (8240B3B0). A hit turns it off, by the game's own test for the Spartan's camouflage (8240BA6C).
  * Kept in the last of the 12 bytes the game has for a fighter, which it does not use and clears for a new start: 1 on, 2 this taunt
- * is done. */
+ * is done. The 10 frames are counted here too, not only read from the move's script (1.32). */
 static DWORD FireState(const FireNote *n)
 {
-    DWORD slot = (n->player - T(0x8321FB80)) / 0x38760, side, s, k, hits, m;
+    DWORD slot = (n->player - T(0x8321FB80)) / 0x38760, side, s, k, hits, m, was;
     BYTE *keep;
-    BOOL early;
+    BOOL early, zack, attack = G16(n->rec + 0x2E) == 1;
+    FireMove *t;
+    short frame;
     if (slot >= 4) return 0;
-    if (G8(T(0x8302BB36) + slot * 8) == 0) return *(const BYTE *)(n->player + 0x38748);
-    keep = (BYTE *)(T(0x8302F040) + slot * 12 + 11);
+    zack = G8(T(0x8302BB36) + slot * 8) == 0;
+    if (zack && !attack) return *(const BYTE *)(n->player + 0x38748);
+    keep = (BYTE *)(T(0x8302F040) + slot * 12 + 11), t = &s_fireMove[slot];
     for (side = 0; side < 2; side++) {
         s = T(0x83033B40) + side * 0x9C;
         if (G8(s + 0x21) != slot) continue;
-        k = G8(s + 0x37), hits = T(0x83101918) + side * 0x250, m = G8(T(0x82FCC952));
-        early = (short)G16(T(0x830BB1C4) + side * 2) < 10;              /* the frame of the move */
+        k = G8(s + 0x37), hits = T(0x83101918) + side * 0x250, m = G8(T(0x82FCC952)), was = *keep & 1;
+        frame = (short)G16(T(0x830BB1C4) + side * 2);
+        if (G16(s + 0x32) != t->move || frame < t->frame) {
+            t->move = G16(s + 0x32), t->count = 0, *keep &= 1;
+            if (t->move) FireNoteLine(slot, k, !zack && Taunting(side), t);
+        }
+        t->frame = frame;
+        if (t->stamp != G32(n->player + 0x3871C)) {
+            t->stamp = G32(n->player + 0x3871C);
+            if (!G32(n->player + 0x38738) && t->count < 0xFFFF) t->count++;
+        }
+        if (attack) return Attacking(s, t);
+        early = frame < 10 && t->count < 10;
         if (early || !Taunting(side)) *keep &= 1;
         else if (!(*keep & 2)) *keep ^= 3;
         if ((k == 8 || k == 9) && G8(hits + 0x61) || (k == 10 || k == 11) && G8(hits + 0x62) ||
             early && (m == 3 || m == 5) && side != G8(T(0x830366A5)))
             *keep &= 2;
-        break;
+        if ((*keep & 1) != was) FireNoteLine(slot, k, was ? 2 : 3, t);
+        return *keep & 1;
     }
-    return *keep & 1;
+    return attack ? 0 : *keep & 1;
 }
 
 /* The light on the antenna of Zack's alien costume, at any joint (1.34): how = 3 in the record. The game's own (82342668, type 9)

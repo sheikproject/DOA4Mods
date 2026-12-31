@@ -62,13 +62,17 @@ typedef DWORD (*KeystrokeFn)(DWORD user, DWORD reserved, void *keystroke);
 #define ROOM_RECTS 71
 #define NEWS_GLYPH (ROOM_GLYPH + ROOM_RECTS)   /* the pictures of the main menu's news */
 #define NW_N 5
-#define ALL_GLYPHS (NEWS_GLYPH + NW_N)
+#include "base_ink.h"
+#define BASE_GLYPH (NEWS_GLYPH + NW_N)         /* the game's menu font, only the lines with ink (BaseText) */
+#define ALL_GLYPHS (BASE_GLYPH + BASE_LETTERS)
 static SprRectEntry s_fontRects[ALL_GLYPHS];
 static DWORD s_fontTex[10];
-static DWORD s_fontHandles[(10 + ZS_ART) * 2];   /* the font's texture, the pictures' */
+#define SP_BASE (10 + ZS_ART)
+static DWORD s_fontHandles[(SP_BASE + 1) * 2];   /* the font's texture, the pictures' */
 static DWORD *s_fontTexels;
 static BOOL s_fontFailed;
 static DWORD s_menuSlot;
+static BOOL s_baseOwn;                  /* BaseText draws the letters of BASE_GLYPH */
 static float s_menuScale = 1.0f;
 
 /* ---- editor state (game thread) ---- */
@@ -128,7 +132,7 @@ static DWORD s_saveMatN;
 #define FV(a) (*(volatile float *)(a))
 
 /* ---- Options (0.56; 0.94: the BACK + LB panel is gone, the rows live in Settings > Others) ---- */
-enum { OP_DEBRIS, OP_TAG, OP_HIDDEN, OP_ALPHA, OP_ROWS, OP_TRACE, OP_VMUSIC, OP_STORY, OP_TABOSS, OP_TABS, OP_INTRO, OP_MUSIC, OP_CLOSE, OP_ROWS_N };
+enum { OP_DEBRIS, OP_TAG, OP_HIDDEN, OP_ALPHA, OP_ROWS, OP_TRACE, OP_VMUSIC, OP_STORY, OP_TABOSS, OP_TABS, OP_INTRO, OP_WET, OP_DIRT, OP_MUSIC, OP_CLOSE, OP_ROWS_N };
 static BOOL s_storyOk, s_taBossOk, s_setSe;
 static DWORD s_opt_story, s_opt_taboss;
 static void ApplyTaBoss(void);
@@ -145,6 +149,8 @@ static void SvInput(DWORD user, XINPUT_GAMEPAD *pad);
 static void SvDraw(void);
 static void SvCamera(DWORD base);
 static void SvInstall(void);
+static volatile BOOL s_glOpen;         /* 1.32: the GALLERY page (gallery.c), the same way */
+static BOOL s_glSongOn;                /* its own music plays */
 static BOOL s_mdOpen;                  /* 0.99: the MODS page (mods_page.c); it opens, slides and closes like the music page */
 static BOOL s_upOpen;                  /* 1.9: the update window (update.c) */
 static void UpdDraw(void);
@@ -172,7 +178,7 @@ static volatile BOOL s_optOpen;
 static DWORD s_optOwner, s_optUndrawn;
 static int s_optRow;
 static BOOL s_optChanged;
-static BOOL s_saveOpt[7];
+static BOOL s_saveOpt[9];
 static DWORD s_saveOptRows;
 
 /* a mesh's material record: +0 diffuse, +0x10 ambient, +0x20 specular rgba, +0x30 power */
@@ -248,10 +254,12 @@ static __declspec(noinline) void LifebarUnpack(BYTE *out)
 }
 
 /* a live 8_8_8_8 sprite texture (a palette of an 8-bit sprite) as the template of our own ones */
-static void PicTemplate(void)
+static volatile BOOL s_picReady;      /* s_fontTex holds it */
+/* a loaded picture of the game to copy the settings from */
+static BOOL PicFind(void)
 {
     DWORD s, k, i;
-    if (s_fontTex[7]) return;
+    if (s_picReady) return TRUE;
     for (s = 0; s < SPR_NUM_SLOTS; s++) {
         DWORD handles = G32(G_SPR_HANDLES + s * 4), count = G16(G_SPR_SLOT_STATE + s * 8);
         if (!G32(G_SPR_SLOT_STATE + s * 8 + 4) || !handles || !MmIsAddressValid((PVOID)handles)) continue;
@@ -259,9 +267,15 @@ static void PicTemplate(void)
             DWORD rec = G32(handles + k * 8 + 4);
             if (!rec || !MmIsAddressValid((PVOID)rec) || (G32(rec + 20) & 0x3F) != 6) continue;
             for (i = 0; i < 10; i++) s_fontTex[i] = G32(rec + i * 4);
-            return;
+            __lwsync();
+            return s_picReady = TRUE;
         }
     }
+    return FALSE;
+}
+static void PicTemplate(void)
+{
+    if (PicFind()) return;
     s_fontTex[0] = 0x00030001;    /* the words of an XPR2 palette record */
     s_fontTex[1] = 0;
     s_fontTex[2] = s_fontTex[3] = 0xFFFF0000;
@@ -269,6 +283,8 @@ static void PicTemplate(void)
     s_fontTex[7] = 0x00000C14;
     s_fontTex[8] = 0;
     s_fontTex[9] = 0x00000200;
+    __lwsync();
+    s_picReady = TRUE;
 }
 
 static BOOL MenuFontInit(void)
@@ -552,14 +568,14 @@ static void MatDraw(void)
 }
 
 /* the characters the music page lists (the select screen's ones; 22 = NPCs left out) */
-static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,  /* 25-27: menu, demo, training; 23 (a Kasumi copy) isn't a fighter */
-    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 52};  /* the remixes of The Crash Club */
+static const BYTE MU_CHARS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28,  /* 25-28: menu, demo, training, gallery; 23 (a Kasumi copy) isn't a fighter */
+    29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 53};  /* the remixes of The Crash Club */
 #define MU_NCHARS (sizeof MU_CHARS)
 #define MU_ROWS   16
 static const char *const MU_NAME[BGM_ALL] = {
     "Zack", "Tina", "Jann Lee", "Ein", "Hayabusa", "Kasumi", "Gen Fu", "Helena", "Leon", "Bass", "Kokoro", "Hayate",
     "Lei Fang", "Ayane", "Eliot", "La Mariposa", "Alpha-152", "Tengu", "Spartan-458", "Brad Wong", "Christie",
-    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training",
+    "Hitomi", "NPC", "Kasumi (Alpha)", "Bayman", "Main Menu", "Opening Demo", "Training", "Gallery",
     "Zack: Remix", "Tina: Remix", "Jann Lee: Remix", "Ein: Remix", "Hayabusa: Remix", "Kasumi: Remix",
     "Gen Fu: Remix", "Helena: Remix", "Leon: Remix", "Bass: Remix", "Kokoro: Remix", "Hayate: Remix",
     "Lei Fang: Remix", "Ayane: Remix", "Eliot: Remix", "La Mariposa: Remix", "Alpha-152: Remix", "Tengu: Remix",
@@ -658,7 +674,8 @@ static float BaseText(float x, float y, const char *s, DWORD argb, float k)
             x += 8 * k;
             continue;
         }
-        SprQuad((DWORD)g, x, y, k, k, argb);
+        if (s_baseOwn && g - BASE_FIRST < BASE_LETTERS) MenuQuad(BASE_GLYPH + g - BASE_FIRST, x, y + BASE_INK[g - BASE_FIRST][0] * k, k, k, argb);
+        else SprQuad((DWORD)g, x, y, k, k, argb);
         x += (r[g * 6 + 2] - r[g * 6]) * k;
     }
     return x;
@@ -810,10 +827,15 @@ static void MusicDraw(void)
     }
 }
 
+static void GalleryOpen(void);
+static void GalleryDraw(void);
+static void GalleryClose(void);
+static void GalleryInput(WORD b, WORD pressed, const XINPUT_GAMEPAD *pad);
 static void OptionsDraw(void)  /* 0.94: only the music page (the BACK + LB panel is gone; its options are in Settings) */
 {
     if (s_muOpen) MusicDraw();
     else if (s_mdOpen) ModsDraw();
+    else if (s_glOpen) GalleryDraw();
     else if (s_upOpen) UpdDraw();
 }
 
@@ -1219,7 +1241,9 @@ static void MenuChoose(void)
 
 #define MENU_DIRS (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)
 
+#include "photo.c"
 #include "viewer.c"
+#include "wet.c"
 
 /* game thread: the costume just saved as a new section is a new select slot now. It uses
  * the files of the costume it was made from (the same list entry), so it fits the buffers
@@ -1249,7 +1273,7 @@ static void EditorAddSlot(void)
         li = s_look_idx[c][cos];
         if (li) {
             s_look_idx[c][idx] = (WORD)li;
-            if (c != ALPHA_CHAR) s_look_flag[(c << 7) + idx] = 1;
+            if (c != ALPHA_CHAR) s_look_flag[(c << 8) + idx] = 1;
         }
         for (k = 0; k < s_saveMatN; k++) MatAdd(c, idx, &s_saveMat[k]);
     } else {
@@ -1259,7 +1283,7 @@ static void EditorAddSlot(void)
         memcpy(s_look_refract[li], s_saveAura, sizeof s_saveAura);
         s_look_colors[li] = 1;
         s_look_idx[c][idx] = (WORD)(li + 1);
-        if (c != ALPHA_CHAR) s_look_flag[(c << 7) + idx] = 1;
+        if (c != ALPHA_CHAR) s_look_flag[(c << 8) + idx] = 1;
     }
     strncpy(s_sec_names[s_num_secs], s_slotName, sizeof s_sec_names[0] - 1);
     s_entry_sec[c][idx] = (WORD)++s_num_secs;
@@ -1286,9 +1310,10 @@ static void EditorAddSlot(void)
 #define MM_MSGS     0x82F53BB8  /* messages: 32 bytes each (8 languages) */
 #define MM_ID       14          /* MUSIC */
 #define MM_ID_MODS  15          /* 0.99 */
-#define MM_OWN      2
+#define MM_ID_GALLERY 16        /* 1.32 */
+#define MM_OWN      3
 static DWORD s_mmItems[(14 + MM_OWN) * 7];
-static WORD s_mmRects[104 * 6];  /* 98 MUSIC label, 99 title, 100 small title, 101 MODS label, 102, 103 */
+static WORD s_mmRects[108 * 6];  /* 98 MUSIC label, 99 title, 100 small title, 101 MODS label, 102, 103, 104 GALLERY label, 105, 106, 107 the small titles' square */
 static DWORD s_mmMsgBuf[8 + 8 * MM_OWN];
 static const WCHAR MM_DESC_EN[] = L"Choose the fight music of each character.";
 static const WCHAR MM_DESC_FR[] = L"Choisissez la musique de combat de chaque personnage.";
@@ -1301,8 +1326,14 @@ static const WCHAR MD_DESC_FR[] = L"Activez les mods et t\x00E9l\x00E9" L"charge
 static const WCHAR MD_DESC_DE[] = L"Mods ein- und ausschalten und neue herunterladen.";
 static const WCHAR MD_DESC_IT[] = L"Attiva i mod e scaricane di nuovi.";
 static const WCHAR MD_DESC_ES[] = L"Activa los mods y descarga otros nuevos.";
+static const WCHAR GL_DESC_EN[] = L"Look at your pictures.";
+static const WCHAR GL_DESC_FR[] = L"Regardez vos images.";
+static const WCHAR GL_DESC_DE[] = L"Sieh dir deine Bilder an.";
+static const WCHAR GL_DESC_IT[] = L"Guarda le tue immagini.";
+static const WCHAR GL_DESC_ES[] = L"Mira tus im\x00E1" L"genes.";
 static const WCHAR *const MM_DESC[MM_OWN][5] = {{MM_DESC_EN, MM_DESC_FR, MM_DESC_DE, MM_DESC_IT, MM_DESC_ES},
-                                                {MD_DESC_EN, MD_DESC_FR, MD_DESC_DE, MD_DESC_IT, MD_DESC_ES}};
+                                                {MD_DESC_EN, MD_DESC_FR, MD_DESC_DE, MD_DESC_IT, MD_DESC_ES},
+                                                {GL_DESC_EN, GL_DESC_FR, GL_DESC_DE, GL_DESC_IT, GL_DESC_ES}};
 
 /* 0.81-0.82: the sprite builder hook (it logged the main menu layout; now it hides the main menu
  * under the music page) */
@@ -1416,31 +1447,36 @@ static BOOL MainMenuScene(void)
 static DWORD Hook_SprCmd(DWORD buf, void *node, DWORD no_anchor)
 {
     DWORD id = ((const DWORD *)node)[1];
-    if (!s_ownQuad && (s_muOpen || s_mdOpen) && s_muFromMain && s_muAnim * 2 >= MU_ANIM && id != BASE_LOGO &&
+    if (!s_ownQuad && (s_muOpen || s_mdOpen || s_glOpen) && s_muFromMain && s_muAnim * 2 >= MU_ANIM && id != BASE_LOGO &&
         (id < BASE_BAR_TOP || id > BASE_BAR_BOTTOM + 1) && MainMenuScene())
         return 0;
     return ((SprCmdFn)Tramp_SprCmd)(buf, node, no_anchor);
 }
 
-/* 1.0: room for one more icon in the main menu's sprite slot 5: longer copies of its rects and handles
+/* 1.0: room for two more icons in the main menu's sprite slot 5: longer copies of its rects and handles
  * (MenuIconLoad, mods_draw.c, brings the picture) */
 #define IC_RECTS 23      /* 82C70580 - 82C70694 */
 #define IC_SPRITES 18
-static short s_icRects[(IC_RECTS + 1) * 6];
-static DWORD s_icHandles[(IC_SPRITES + 1) * 2];
+#define IC_OWN 2
+static short s_icRects[(IC_RECTS + IC_OWN) * 6];
+static DWORD s_icHandles[(IC_SPRITES + IC_OWN) * 2];
 static BOOL s_mmIcon;
 static void MenuIconInstall(void)
 {
-    DWORD h = G32(G_SPR_HANDLES + 5 * 4);
+    DWORD h = G32(G_SPR_HANDLES + 5 * 4), k;
     short *r = s_icRects + IC_RECTS * 6;
     if (G32(G_SPR_RECTS + 5 * 4) != 0x82C70580 || h != 0x83048D48 || G16(G_SPR_SLOT_STATE + 5 * 8) != IC_SPRITES) {
-        Log("main menu: other icon tables than expected, MODS keeps the tools");
+        Log("main menu: other icon tables than expected, MODS and GALLERY keep the tools");
         return;
     }
     memcpy(s_icRects, (void *)0x82C70580, IC_RECTS * 12);
     memcpy(s_icHandles, (void *)h, IC_SPRITES * 8);
-    r[0] = r[1] = 0, r[2] = r[3] = 128;
-    *(DWORD *)(r + 4) = 5 << 16 | IC_SPRITES;
+    /* until MenuIconLoad has the pictures they look like SETTINGS */
+    for (k = 0; k < IC_OWN; k++, r += 6) {
+        DWORD *it = s_mmItems + (15 + k) * 7, was = it[3] & 0xFFFF;
+        memcpy(r, s_icRects + was % IC_RECTS * 6, 12);
+        it[3] = it[4] = 5 << 16 | (IC_RECTS + k);
+    }
     G32(G_SPR_HANDLES + 5 * 4) = (DWORD)s_icHandles;
     G32(G_SPR_RECTS + 5 * 4) = (DWORD)s_icRects;
     __dcbst(0, (void *)(G_SPR_HANDLES + 5 * 4)), __dcbst(0, (void *)(G_SPR_RECTS + 5 * 4));
@@ -1457,12 +1493,14 @@ static void MainMenuInstall(void)
     }
     memcpy(s_mmItems, (void *)MM_ITEMS, 14 * 0x1C);
     memcpy(s_mmRects, (void *)0x82C700E8, 98 * 12);
-    for (n = 0; n < MM_OWN * 3; n++) {
-        static const WORD place[MM_OWN * 3][5] = {   /* x, y, w, h, image */
+    for (n = 0; n < MM_OWN * 3 + 1; n++) {
+        static const WORD place[MM_OWN * 3 + 1][5] = {   /* x, y, w, h, image */
             {MUSIC_LABEL_X, MUSIC_LABEL_Y, MUSIC_LABEL_W, LABEL_H, 3}, {MUSIC_TITLE_X, MUSIC_TITLE_Y, MUSIC_TITLE_W, TITLE_H, 2},
             {MUSIC_HEAD_X, MUSIC_HEAD_Y, MUSIC_HEAD_W, HEAD_H, 5},
             {MODS_LABEL_X, MODS_LABEL_Y, MODS_LABEL_W, LABEL_H, 3}, {MODS_TITLE_X, MODS_TITLE_Y, MODS_TITLE_W, TITLE_H, 2},
-            {MODS_HEAD_X, MODS_HEAD_Y, MODS_HEAD_W, HEAD_H, 5}};
+            {MODS_HEAD_X, MODS_HEAD_Y, MODS_HEAD_W, HEAD_H, 5},
+            {GALLERY_LABEL_X, GALLERY_LABEL_Y, GALLERY_LABEL_W, LABEL_H, 3}, {GALLERY_TITLE_X, GALLERY_TITLE_Y, GALLERY_TITLE_W, TITLE_H, 2},
+            {114, 6 * HEAD_H, 198, HEAD_H, 5}, {0, 6 * HEAD_H, 41, HEAD_H, 5}};    /* the game's own CG GALLERY */
         WORD *q = s_mmRects + (98 + n) * 6;
         q[0] = place[n][0], q[1] = place[n][1];
         q[2] = (WORD)(place[n][0] + place[n][2]), q[3] = (WORD)(place[n][1] + place[n][3]);
@@ -1493,7 +1531,7 @@ static void MainMenuInstall(void)
     MenuIconInstall();
     if (CodeIs(0x823BF210, 0x7D8802A6) && CodeIs(0x823BF21C, 0x7C9E2378))
         InstallHook(T(0x823BF210), (DWORD)Hook_SprCmd, (DWORD)Tramp_SprCmd);
-    Log("main menu: MUSIC and MODS entries added (items %u, %u)", MM_ID, MM_ID_MODS);
+    Log("main menu: MUSIC and MODS entries added (items %u, %u), GALLERY (%u)", MM_ID, MM_ID_MODS, MM_ID_GALLERY);
 }
 
 /* the main menu runs and MUSIC is highlighted */
@@ -1547,10 +1585,12 @@ static void MusicLabelService(void)
     t5 = (BYTE *)s_selcmn + HEAD_TEXELS;   /* image 5 (after it: its own check) */
     if (!MmIsAddressValid(t5 + 0x3FFFF) || t5[HEAD_CHECK] != HEAD_CHECK_V) return;
     if (LABEL_DONE(MUSIC, LABEL, t) && LABEL_DONE(MUSIC, TITLE, t2) && LABEL_DONE(MUSIC, HEAD, t5) &&
-        LABEL_DONE(MODS, LABEL, t) && LABEL_DONE(MODS, TITLE, t2) && LABEL_DONE(MODS, HEAD, t5))
+        LABEL_DONE(MODS, LABEL, t) && LABEL_DONE(MODS, TITLE, t2) && LABEL_DONE(MODS, HEAD, t5) &&
+        LABEL_DONE(GALLERY, LABEL, t) && LABEL_DONE(GALLERY, TITLE, t2))
         return;
     LABEL_COPY(MUSIC, LABEL, t), LABEL_COPY(MUSIC, TITLE, t2), LABEL_COPY(MUSIC, HEAD, t5);
     LABEL_COPY(MODS, LABEL, t), LABEL_COPY(MODS, TITLE, t2), LABEL_COPY(MODS, HEAD, t5);
+    LABEL_COPY(GALLERY, LABEL, t), LABEL_COPY(GALLERY, TITLE, t2);
     for (o = 0; o < 0x40000; o += 128) __dcbst(0, t + o), __dcbst(0, t2 + o), __dcbst(0, t5 + o);
     __sync();
 }
@@ -1562,6 +1602,7 @@ static void OptionsClose(void)
     s_muFromMain = FALSE;
     s_muClosing = FALSE;
     if (s_muOpen) MuStopPreview();
+    if (s_glOpen) GalleryClose();
     s_muOpen = FALSE;
     s_mdOpen = FALSE;
     s_upOpen = FALSE;
@@ -1576,7 +1617,7 @@ static void OptionsClose(void)
         /* saved by the plugin thread */
         s_saveOpt[0] = s_opt_debris, s_saveOpt[1] = s_opt_tag_stages, s_saveOpt[2] = s_opt_hidden;
         s_saveOpt[3] = s_opt_alpha, s_saveOpt[4] = s_opt_trace;
-        s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro;
+        s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro, s_saveOpt[7] = s_opt_wet, s_saveOpt[8] = s_opt_dirt;
         s_saveOptRows = s_opt_cos_rows;
         s_saveRequest |= SAVE_OPTIONS;
         s_optChanged = FALSE;
@@ -1634,6 +1675,12 @@ static void OptionsChange(int dir)
         if (!s_introOk) return;
         s_opt_intro = !s_opt_intro;
         break;
+    case OP_WET:
+        s_opt_wet = !s_opt_wet;
+        break;
+    case OP_DIRT:
+        s_opt_dirt = !s_opt_dirt;
+        break;
     case OP_MUSIC:
         if (dir > 0) {
             s_muOpen = TRUE;
@@ -1657,13 +1704,13 @@ static void OptionsChange(int dir)
  * page's input 8251E1C8 passes the count as li r4,3 (cursor 8251C2D0, back 8251CA28, Default
  * 8251D0D0 = A on the last row). Descriptions: {B1, B2, B4}[row] built at 823A2538. Values:
  * 1.20: 14 rows do not fit at the game's 26 lines a row, the last two were under the description: this page
- * uses 22. Boxes: +0xC of the page's record 82C7A5C8; labels: mulli r11,r31,26 at 823A16C0; values: addi
+ * uses less (1.32: 19 for 16 rows). Boxes: +0xC of the page's record 82C7A5C8; labels: mulli r11,r31,26 at 823A16C0; values: addi
  * r25,r25,26 at 823A1A38. The last two are shared with the other pages, so they are
- * 22 only while this page draws (SetPitch).
+ * smaller only while this page draws (SetPitch).
  * 825208D8(value, item id - 1) from the page draw 823A3200. The plugin's rows get item ids 1..7
  * (nothing in the page acts on them) and their value text while the page draws. */
 #define SET_FIRST   2                       /* System Voice, Your Age, then the plugin's rows */
-#define SET_N       11                      /* OP_DEBRIS .. OP_INTRO */
+#define SET_N       13                      /* OP_DEBRIS .. OP_DIRT */
 #define SET_ROWS    (SET_FIRST + SET_N + 1) /* and Default */
 #define SET_CURSOR  0x83101F84              /* cursor per menu depth (u16), depth at 831A649C */
 #define SET_DEPTH   0x831A649C
@@ -1671,7 +1718,8 @@ static DWORD s_setTbl[SET_ROWS * 2], s_setDesc[SET_ROWS];
 static DWORD s_setMsgBuf[(SET_N * 2 + 1) * 8];
 static volatile LONG s_setPressed;
 static volatile LONG s_setDrawing;
-#define SET_PITCH   22
+#define SET_PITCH   19
+#define SET_PAGE_KIND 12                    /* 825208D8 gives this page's labels for it, so no row can have it (item id 13) */
 /* n = lines a row. Only the game's draw thread runs this code (a branch cannot reach the plugin: 1.20 crashed) */
 static void SetPitch(DWORD n)
 {
@@ -1683,7 +1731,8 @@ static WCHAR s_setNum[4];
 static const WCHAR *const SET_LABEL[SET_N] = {L"Keep Stage Debris", L"All Stages in Tag/Team", L"Unplayable Costumes",
                                               L"Enable Alpha-152", L"Costume Rows per Panel", L"Log Trace",
                                               L"Versus Music", L"Story Chapter", L"Time Attack Challenger",
-                                              L"Sort Costumes by Game", L"Skip Intro Movie"};
+                                              L"Sort Costumes by Game", L"Skip Intro Movie",
+                                              L"Wet Fighters", L"Dirty Fighters"};
 static const WCHAR *const SET_DESC[SET_N] = {
     L"Broken stage pieces stay on the floor.",
     L"All stages can be picked in tag and team battles.",
@@ -1695,7 +1744,9 @@ static const WCHAR *const SET_DESC[SET_N] = {
     L"Story mode starts at this chapter until you turn the game off.",
     L"Choose who appears in the extra Time Attack fight, once unlocked.",
     L"Each game has its own costume list. Press left or right to change it.",
-    L"The game starts without the Team Ninja movie."};
+    L"The game starts without the Team Ninja movie.",
+    L"Water makes fighters shiny and darker until they dry.",
+    L"Falls leave dirt on clothes and bruises on skin. Water washes dirt off."};
 static const WCHAR *const SET_VM[VM_COUNT] = {L"Default", L"Player 1's Character", L"Player 2's Character",
                                               L"Random Song"};
 
@@ -1816,8 +1867,8 @@ static const WCHAR *SetOnOff(BOOL ok, BOOL on)
 /* value text: the plugin's rows (item ids 1..7) while the Others page draws */
 static const WCHAR *Hook_SetStr(DWORD a, DWORD kind)
 {
-    if (s_setDrawing && kind < SET_N) {
-        switch (kind) {
+    if (s_setDrawing && kind != SET_PAGE_KIND && kind <= SET_N) {
+        switch (kind > SET_PAGE_KIND ? kind - 1 : kind) {
         case OP_DEBRIS: return SetOnOff(s_debrisOk, s_opt_debris);
         case OP_TAG: return SetOnOff(s_stage_list_on, s_opt_tag_stages);
         case OP_HIDDEN: return SetOnOff(TRUE, s_opt_hidden);
@@ -1825,6 +1876,8 @@ static const WCHAR *Hook_SetStr(DWORD a, DWORD kind)
         case OP_TRACE: return SetOnOff(TRUE, s_opt_trace);
         case OP_TABS: return SetOnOff(TRUE, s_opt_tabs);
         case OP_INTRO: return SetOnOff(s_introOk, s_opt_intro);
+        case OP_WET: return SetOnOff(TRUE, s_opt_wet);
+        case OP_DIRT: return SetOnOff(TRUE, s_opt_dirt);
         case OP_VMUSIC: return SET_VM[s_opt_vmusic % VM_COUNT];
         case OP_STORY:
             if (!s_storyOk) return L"N/A";
@@ -1859,7 +1912,7 @@ static void OptionsSave(void)
     /* saved by the plugin thread */
     s_saveOpt[0] = s_opt_debris, s_saveOpt[1] = s_opt_tag_stages, s_saveOpt[2] = s_opt_hidden;
     s_saveOpt[3] = s_opt_alpha, s_saveOpt[4] = s_opt_trace;
-    s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro;
+    s_saveOpt[5] = s_opt_tabs, s_saveOpt[6] = s_opt_intro, s_saveOpt[7] = s_opt_wet, s_saveOpt[8] = s_opt_dirt;
     s_saveOptRows = s_opt_cos_rows;
     s_saveRequest |= SAVE_OPTIONS;
     s_optChanged = FALSE;
@@ -1989,12 +2042,12 @@ static void SettingsInstall(void)
     s_setTbl[0] = 0x18, s_setTbl[1] = 0x2A6, s_setTbl[2] = 0x19, s_setTbl[3] = 0x2B4;
     s_setDesc[0] = 0xB1, s_setDesc[1] = 0xB2, s_setDesc[SET_ROWS - 1] = 0xB4;
     for (k = 0; k < SET_N; k++) {
-        s_setTbl[(SET_FIRST + k) * 2] = k + 1;
+        s_setTbl[(SET_FIRST + k) * 2] = k + 1 + (k >= SET_PAGE_KIND);
         s_setTbl[(SET_FIRST + k) * 2 + 1] = SetMsg(k * 2, SET_LABEL[k]);
         s_setDesc[SET_FIRST + k] = SetMsg(k * 2 + 1, SET_DESC[k]);
     }
     s_setTbl[(SET_ROWS - 1) * 2] = 0x1D, s_setTbl[(SET_ROWS - 1) * 2 + 1] = 0x2A7;
-    __dcbst(0, s_setTbl), __dcbst(0, (BYTE *)s_setTbl + 64), __dcbst(0, (BYTE *)s_setTbl + 111);
+    __dcbst(0, s_setTbl), __dcbst(0, (BYTE *)s_setTbl + 64), __dcbst(0, (BYTE *)s_setTbl + sizeof s_setTbl - 1);
     /* row count of the page: li r11,N; extsh r3,r11; blr */
     WriteCode(c, 0x39600000 | SET_ROWS);
     WriteCode(c + 4, 0x7D630734);
@@ -2026,7 +2079,7 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
 {
     static WORD prev[4];
     WORD b = pad->wButtons, pressed;
-    BOOL mods = FALSE;
+    BOOL mods = FALSE, pics = FALSE;
     if (pad->sThumbLY > 16000) b |= XINPUT_GAMEPAD_DPAD_UP;
     if (pad->sThumbLY < -16000) b |= XINPUT_GAMEPAD_DPAD_DOWN;
     if (pad->sThumbLX < -16000) b |= XINPUT_GAMEPAD_DPAD_LEFT;
@@ -2043,7 +2096,7 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
         }
         if (UpdMenuOn() && NewsInput(pressed) && !s_fontFailed) mods = TRUE;
         if ((mods || (pressed & XINPUT_GAMEPAD_A)) && !s_menuOpen && !s_viewOpen && !s_fontFailed && !s_kbState &&
-            (mods || MainMenuOn(MM_ID) || (mods = MainMenuOn(MM_ID_MODS)))) {
+            (mods || MainMenuOn(MM_ID) || (mods = MainMenuOn(MM_ID_MODS)) || (pics = MainMenuOn(MM_ID_GALLERY)))) {
             s_optOpen = TRUE;
             s_optOwner = user;
             s_optRow = 0;
@@ -2054,6 +2107,10 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
             s_muClosing = FALSE;
             if (mods) {
                 ModsOpen();
+                return TRUE;
+            }
+            if (pics) {
+                GalleryOpen();
                 return TRUE;
             }
             s_muOpen = TRUE;
@@ -2071,7 +2128,7 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
         OptionsClose();
         return TRUE;
     }
-    if ((s_muOpen || s_mdOpen) && s_muClosing) {  /* sliding out: closes once the page is gone */
+    if ((s_muOpen || s_mdOpen || s_glOpen) && s_muClosing) {  /* sliding out: closes once the page is gone */
         if (s_muAnim <= 0) OptionsClose();
         return TRUE;
     }
@@ -2123,6 +2180,10 @@ static BOOL OptionsInput(DWORD user, XINPUT_GAMEPAD *pad)
     }
     if (s_mdOpen) {
         ModsInput(b, pressed, pad);
+        return TRUE;
+    }
+    if (s_glOpen) {
+        GalleryInput(b, pressed, pad);
         return TRUE;
     }
     if (s_upOpen) {
@@ -2341,18 +2402,36 @@ static void Hook_FlushQueue(void)
 {
     DWORD slot = 0, saved_handles = 0, saved_rects = 0, i;
     DWORD pale = NsPale();
-    BOOL news;
+    BOOL news, full, small;
+    PhotoFrame();
+    if (s_mmIcon) PicFind();        /* for the icons of the main menu (MenuIconLoad) */
     news = s_nwOn && UpdSmallOn();
-    if ((((s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale) && MenuFontInit()) || news) && (slot = MenuFreeSlot()) != 0) {
-        BYTE clip = G8(G_SPR_CLIP);
+    full = s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale;
+    small = UpdSmallOn() || TabsOn();
+    if ((full || news || small) && MenuFontInit() && (slot = MenuFreeSlot()) != 0) {
+        const DWORD *base = (const DWORD *)G32(G_SPR_HANDLES);
+        const short *r = (const short *)G32(G_SPR_RECTS);
         s_menuSlot = slot;
         s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
         for (i = 0; i < MENU_GLYPHS + GAME_GLYPHS + LIFEBAR_N; i++) s_fontRects[i].sprite = slot << 16;
-        for (; i < ALL_GLYPHS; i++) s_fontRects[i].sprite = slot << 16 | (s_fontRects[i].sprite & 0xFFFF);
+        for (; i < BASE_GLYPH; i++) s_fontRects[i].sprite = slot << 16 | (s_fontRects[i].sprite & 0xFFFF);
+        s_baseOwn = BaseLoaded() && base && r && r[BASE_FIRST * 6 + 5] == 9;      /* all its letters are in picture 9 */
+        if (s_baseOwn) {
+            s_fontHandles[SP_BASE * 2] = base[9 * 2], s_fontHandles[SP_BASE * 2 + 1] = base[9 * 2 + 1];
+            for (i = 0; i < BASE_LETTERS; i++) {
+                SprRectEntry *e = &s_fontRects[BASE_GLYPH + i];
+                const short *q = r + (BASE_FIRST + i) * 6;
+                e->u0 = q[0], e->u1 = q[2], e->v0 = (short)(q[1] + BASE_INK[i][0]), e->v1 = (short)(q[1] + BASE_INK[i][1]);
+                e->sprite = slot << 16 | SP_BASE;
+            }
+        }
         saved_handles = G32(G_SPR_HANDLES + slot * 4);
         saved_rects = G32(G_SPR_RECTS + slot * 4);
         G32(G_SPR_HANDLES + slot * 4) = (DWORD)s_fontHandles;
         G32(G_SPR_RECTS + slot * 4) = (DWORD)s_fontRects;
+    }
+    if (slot && (full || news)) {
+        BYTE clip = G8(G_SPR_CLIP);
         G8(G_SPR_CLIP) = 0;
         if (pale) MenuBox(0, 0, 1280, 720, pale << 24 | 0x9DC5FF);   /* 1.13: the end of a breaking floor */
         if (s_optOpen) {
@@ -2387,6 +2466,7 @@ static void Hook_FlushQueue(void)
         TabsDraw();
         G8(G_SPR_CLIP) = clip;
     }
+    s_baseOwn = FALSE;
     ((VoidFn)Tramp_FlushQueue)();
     if (slot) {
         G32(G_SPR_HANDLES + slot * 4) = saved_handles;
@@ -2460,11 +2540,11 @@ static void SaveIni(DWORD what)
     _snprintf(a, sizeof a, "%.3f %.3f %.3f %.1f", s_saveAura[0], s_saveAura[1], s_saveAura[2], s_saveAura[3]);
     a[sizeof a - 1] = 0;
     if (what & SAVE_OPTIONS) {
-        static const char *const key[7] = {"keep_debris", "tag_all_stages", "hidden_costumes", "alpha_select", "trace",
-                                          "costume_tabs", "skip_intro"};
+        static const char *const key[9] = {"keep_debris", "tag_all_stages", "hidden_costumes", "alpha_select", "trace",
+                                          "costume_tabs", "skip_intro", "wet_fighters", "dirty_fighters"};
         char v[16];
         DWORD i;
-        for (i = 0; i < 7 && ok; i++) ok = IniSet(buf, cap, "options", key[i], NULL, s_saveOpt[i] ? "1" : "0", eol);
+        for (i = 0; i < 9 && ok; i++) ok = IniSet(buf, cap, "options", key[i], NULL, s_saveOpt[i] ? "1" : "0", eol);
         _snprintf(v, sizeof v, "%u", s_saveOptRows);
         v[sizeof v - 1] = 0;
         if (ok) ok = IniSet(buf, cap, "options", "costume_rows", NULL, v, eol);
@@ -2557,6 +2637,7 @@ static void MenuService(void)
 {
     DWORD what;
     KeyboardService();
+    PhotoService();
     MusicLabelService();
     ModsService();
     what = s_saveRequest;
@@ -2610,6 +2691,9 @@ static void MenuInstall(void)
         else Log("photo mode: fighter code differs, paused fighters can't play");
         if (g_build == BUILD_REV1 && CodeIs(0x82371DC0, 0x7D8802A6) && CodeIs(0x82371DD0, 0x9421FF90))
             InstallHook(T(0x82371DC0), (DWORD)Hook_FaceUpd, (DWORD)Tramp_FaceUpd);
+        if (CodeIs(0x8241BF48, 0x3D408303) && CodeIs(0x8241BF4C, 0x3D6082FD) && CodeIs(0x8241BF50, 0x394A3B40) && CodeIs(0x8241BF54, 0x1D23009C))
+            InstallHook(T(0x8241BF48), (DWORD)Hook_HeadWay, (DWORD)Tramp_HeadWay), s_headOk = TRUE;
+        else Log("photo mode: head code differs, the head keeps its direction");
     }
     {
         static const DWORD camb[4] = {0x7D8802A6, 0x486E8911, 0x9421FF70, 0x7C7F1B78};
@@ -2672,6 +2756,7 @@ static void MenuReset(void)
     s_optChanged = FALSE;
     s_muOpen = FALSE;
     s_mdOpen = FALSE;
+    s_glOpen = s_glSongOn = FALSE;
     UpdReset();
     s_sv = SV_OFF;
     s_netStop = s_packStop = TRUE;  /* a download still running ends */

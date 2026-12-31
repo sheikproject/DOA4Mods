@@ -123,6 +123,8 @@ static SendToFn xSendTo;
 static SOCKET s_sock = INVALID_SOCKET;
 static const char *s_netErr;         /* net_core.h's */
 static BOOL s_netHub;                /* net_core.h's */
+static const BYTE *s_netBody;
+static DWORD s_netBodyN;
 static volatile BOOL s_netStop;
 
 static BOOL NetStart(void)
@@ -307,7 +309,29 @@ static void NetClose(void)
     s_sock = INVALID_SOCKET;
 }
 
-#ifdef DOA4_XENIA
+#ifdef DOA4_RECOMP
+/* the bridge (plugin\recomp\web.h) asks for pages through Windows */
+#define NET_WEB
+static NetFn xWebOpen, xWebRead, xWebClose;
+static void WebClose(void) { xWebClose(0); }
+static int WebOpen(const char *host, const char *path, char *head, DWORD size)
+{
+    static NetFn *const fn[] = {&xWebOpen, &xWebRead, &xWebClose};
+    HANDLE xam;
+    DWORD i;
+    if (!xWebClose && !XexGetModuleHandle("xam.xex", &xam))
+        for (i = 0; i < 3; i++) XexGetProcedureAddress(xam, 0xD4010000 + i, (PVOID *)fn[i]);
+    if (xWebClose && xWebOpen((DWORD)host, path, head, size, s_netBody, s_netBodyN)) return s_netErr = "", 1;
+    s_netErr = s_netHub ? "cannot connect to GitHub" : "cannot connect to GameBanana";
+    return 0;
+}
+static DWORD WebRead(BYTE *p, DWORD n)
+{
+    n = (DWORD)xWebRead((DWORD)p, n);
+    if (n == 0xFFFFFFFF) s_netErr = "the connection was lost", n = 0;
+    return n;
+}
+#elif defined DOA4_XENIA
 /* 1.29: Xenia Edge keeps a game's sockets on its own Xbox Live network, they never reach a web server. Its XHttp
  * asks for pages through Windows. Everything is asked for and then waited for: XHttpDoWork calls WebCall on this
  * thread. Xenia Canary has no XHttp (its XHttpOpen gives 0), but its sockets are real ones: -1, the usual way */
@@ -365,8 +389,8 @@ static int WebOpen(const char *host, const char *path, char *head, DWORD size)
     if ((s_web.ses = xWebOpen(1, "Mozilla/5.0", 0, NULL, NULL, 0x10000000)) == 0) return -1;
     xWebCall(1, s_web.ses, WebCall, 0xFFFFFFFF, 0);              /* (the two below take it over) */
     if ((s_web.con = xWebConnect(1, s_web.ses, host, 443, 0x00800000)) != 0 &&
-        (s_web.req = xWebAsk(1, s_web.con, "GET", path, NULL, NULL, NULL, 0)) != 0 &&
-        xWebSend(1, s_web.req, ask, sizeof ask - 1, NULL, 0, 0, 0) && WebWait(WEB_OPENED) &&
+        (s_web.req = xWebAsk(1, s_web.con, s_netBody ? "POST" : "GET", path, NULL, NULL, NULL, 0)) != 0 &&
+        xWebSend(1, s_web.req, ask, sizeof ask - 1, s_netBody, s_netBody ? s_netBodyN : 0, s_netBody ? s_netBodyN : 0, 0) && WebWait(WEB_OPENED) &&
         xWebAnswer(1, s_web.req, NULL) && WebWait(WEB_HEAD)) {
         ok = xWebHead(1, s_web.req, 22, NULL, head, &n, NULL);   /* all lines */
         if (!ok) s_webErr = GetLastError();
@@ -544,5 +568,6 @@ static void ModsRun(DWORD job)
 #pragma optimize("s", on)
 #endif
 #include "mods_draw.c"
+#include "gallery.c"
 #include "news.c"
 #pragma optimize("", on)

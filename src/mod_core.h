@@ -8,6 +8,16 @@
 #include "mod_data.h"
 #include "light_data.h"
 #include "jpg_core.h"
+#ifdef DOA4_RECOMP      /* the bridge does the same at once (plugin\recomp\web.h) */
+static BOOL WebFit(const BYTE *p, DWORD n, DWORD *out, DWORD pitch, DWORD boxW, DWORD boxH, DWORD *w, DWORD *h)
+{
+    static BOOL (*fit)(const BYTE *, DWORD, DWORD *, DWORD, DWORD, DWORD, DWORD *, DWORD *);
+    HANDLE xam;
+    if (!fit && !XexGetModuleHandle("xam.xex", &xam)) XexGetProcedureAddress(xam, 0xD4010004, (PVOID *)&fit);
+    return fit ? fit(p, n, out, pitch, boxW, boxH, w, h) : JpgFit(p, n, out, pitch, boxW, boxH, w, h);
+}
+#define JpgFit WebFit
+#endif
 #define GB_API "https://gamebanana.com/apiv11/"
 #define GB_GAME "26510"
 #define GB_PAGE 15
@@ -913,7 +923,7 @@ static int MmByName(const PackFile *l, DWORD n, const char *file)
  * ones, and the game's with only a name and picture of their own (card =). Their lines come along with the files' new names */
 #define MM_STAGES 24
 static const char MM_STAGE_KEYS[] = " stage picture tag variant story hel_event dat tpr collision collision2 count grid fence water debris move "
-    "name card light lamp fog wind below fall break pieces snow steps ice ground select ";
+    "name card light lamp fog wind below fall break pieces snow steps ice ground select ring blast flip ";
 static BOOL MmStages(Inst *s, const PackFile *l, DWORD n, char *t, DWORD cap, char *secs, DWORD secsCap, DWORD *added, char *note, DWORD noteCap)
 {
     typedef struct { char old[48], now[48]; DWORD f; } Name;
