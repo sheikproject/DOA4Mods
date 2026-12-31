@@ -29,8 +29,8 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 
 **Photo Mode**
 - Pause a match and move the camera freely.
-- Move the fighters and change their expression or motion.
-- Depth of field, focus and zoom.
+- Move the fighters and change their motion, expression and hands.
+- Depth of field with your choice of blur and focus.
 - Take pictures with START. They are saved in the Gallery.
 
 **Mod manager for PC**
@@ -190,6 +190,7 @@ New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Ble
 | Main menu | X | Open that mod in the Mods menu (Rev 1 only) |
 | Character select | LB | Alpha Editor |
 | Character select | RB | Material Editor |
+| During a match | START, then Photo Mode | Open Photo Mode |
 | During a match | Click both sticks | Open or close Photo Mode |
 
 The Mods, Music and Gallery menus are in the main menu (Rev 1 only).
