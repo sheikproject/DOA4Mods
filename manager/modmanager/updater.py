@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = '1.32'
+VERSION = '1.33'
 REPO = 'sheikproject/DOA4Mods'
 API = 'https://api.github.com/repos/%s/releases/latest' % REPO
 CHANGES = 'https://raw.githubusercontent.com/%s/main/CHANGELOG.md' % REPO

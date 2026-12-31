@@ -23,6 +23,12 @@ UV_LINE = (120, 255, 160)
 UV_ROW = 70, 70, 62, 38, 50, 60, 62        # how wide the buttons of the second row are
 THUMB, ROW, BIG = 65, 69, 112
 NAMED = {'Colour': 'Color', 'Normal': 'Normal map', 'Lightmap': 'Shading', 'Shine mask': 'Specular', 'Not used': 'Not used'}
+
+
+def named(t):
+    return 'Not used' if t.unused else NAMED.get(t.role, t.role)
+
+
 DRAWN = {'see': 'See-through: the darker a spot is in ALPHA, the more you see through it on the model',
          'cut': 'Cut-out: spots that are dark in ALPHA are holes in the model, all others are solid',
          'solid': 'Always solid: the game ignores the transparency of this texture on this part of the model'}
@@ -212,7 +218,7 @@ class TexTab:
         for part in (self.tx_side,):
             t = self.tx_part(part)
             if t:
-                out += sorted(((part, i) for i in range(len(t.textures))), key=lambda k: t.textures[k[1]].role == 'Not used')
+                out += sorted(((part, i) for i in range(len(t.textures))), key=lambda k: t.textures[k[1]].unused)
                 out = [k for k in out if not t.textures[k[1]].removed]
         return out
 
@@ -603,7 +609,7 @@ class TexTab:
         t, k = self.tx_now()[0], self.tx_i
         if not t:
             return
-        free = [q for q in self.tx_list() if self.tx_part(q[0]).textures[q[1]].role == 'Not used']
+        free = [q for q in self.tx_list() if self.tx_part(q[0]).textures[q[1]].unused]
 
         def drop(ks):
             keys = [self.tx_key(q) for q in ks]
@@ -904,7 +910,7 @@ class TexTab:
                 x, y = int(b[0] + c * size), int(b[1])
                 box = (x + 2, y, x + THUMB + 6, y + THUMB + 4)
                 t = self.tx_part(k[0]).textures[k[1]]
-                tip = '%s %d   %s   %d x %d   %s' % ('texture' if stage else 'head' if k[0] else 'body', k[1], NAMED.get(t.role, t.role), t.w, t.h, 'changed' if k in mine else '')
+                tip = '%s %d   %s   %d x %d   %s' % ('texture' if stage else 'head' if k[0] else 'body', k[1], named(t), t.w, t.h, 'changed' if k in mine else '')
                 hot = self.hit(box, lambda k=k: self.tx_pick(k), tip.strip(), ('tx', k))
                 im.paste(YELLOW if k == self.tx_i else GREEN if k in mine else BLUE if hot else (44, 56, 62), box)
                 pic = self.tx_thumb_of(k)
@@ -914,7 +920,7 @@ class TexTab:
         t, e = self.tx_now()
         y = y0 + 70 + 3 * ROW + 3
         w, h = (e.out().shape[1::-1]) if e else (t.w, t.h)
-        s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Texture' if stage else 'Head' if self.tx_i[0] else 'Body', self.tx_i[1], NAMED.get(t.role, t.role)), 16, DIM)
+        s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Texture' if stage else 'Head' if self.tx_i[0] else 'Body', self.tx_i[1], named(t)), 16, DIM)
         if not stage:
             self.btn(im, (x1 - 84, y - 3, x1 - 8, y + 17), 'REMOVE', self.tx_remove, 'Remove this texture, or all textures that no part uses', size=12)
         fmt = self.tx_part(self.tx_i[0]).saved_as(self.tx_i[1], e.out()) if e and e.changed and t.can_edit else t.format     # what saving makes of it

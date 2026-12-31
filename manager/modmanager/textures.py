@@ -47,6 +47,11 @@ class Texture:
         return 'Normal' if 'Normal' in rs or self.swizzle == NORMAL_SWIZZLE >> 1 & 0xFFF else rs[0] if rs else self.extra or 'Not used'
 
     @property
+    def unused(self):
+        """nothing needs it (a normal map stays a 'Normal' without a part that wears it)"""
+        return not self.uses and not self.extra
+
+    @property
     def removed(self):
         """it was removed: its number stays, so that the others keep theirs, and only a tiny empty picture is left"""
         return self.w == self.h == 4 and not self.uses and not self.extra

@@ -414,7 +414,7 @@ class ModelTab:
         elif self.me_kind == 2:
             can = self.me_can(k)
             for slot, label, _ in SLOTS:
-                t = q['worn'][slot]
+                t = None if slot in q['empty'] else q['worn'][slot]
                 rows.append((label, ('none' if slot in can else 'not on this part') if t is None else '%s %d' % ('head' if k[0] else 'body', t), None, None, None, lambda s=slot: self.me_choose(k, s)))
         elif self.me_kind == 4:
             if not q['power'] > 0:
@@ -518,7 +518,8 @@ class ModelTab:
         def hint():
             if slot == 'shine':
                 self.say('Specular only shows where light hits this part. Turn the fighter to see it, or raise the numbers on the SPECULAR page', GREEN, 10)
-        t, now = self.tx_part(k[0]), self.me_part()[1]['worn'][slot]
+        t, q = self.tx_part(k[0]), self.me_part()[1]
+        now = None if slot in q['empty'] else q['worn'][slot]
         if slot not in self.me_can(k):
             return self.say('This part can only have a color texture', YELLOW, 9)
         items = [('Import...', new, 'new')] + ([('None', lambda: self.me_do(lambda w: wear(w, None)), 'none')] if slot != 'colour' else [])
@@ -876,7 +877,7 @@ class ModelTab:
         elif self.me_kind == 2:
             x = 814
             for slot, label, _ in SLOTS:
-                t = q['worn'][slot]
+                t = None if slot in q['empty'] else q['worn'][slot]
                 pic = self.tx_thumb_of((k[0], t)) if t is not None else None
                 box = x, y + 4, x + 69, y + 73
                 im.paste(BLUE if self.hit(box, lambda s=slot: self.me_choose(k, s), 'Change the %s' % (label if label[:2] == 'UV' else label.lower() + ' texture' * (slot in ('colour', 'shine'))), ('mepic', slot)) else (44, 56, 62), box)

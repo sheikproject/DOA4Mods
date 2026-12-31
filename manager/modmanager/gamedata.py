@@ -86,7 +86,7 @@ STAGE_PICTURE = {d['stage']: d['picture'] for d in (dict(k) for _, k in STAGE_PR
 BGM = [('zack', 0), ('tina', 1), ('jannlee', 2), ('ein', 3), ('hayabusa', 4), ('kasumi', 5), ('genfu', 6), ('helena', 7),
        ('leon', 8), ('bass', 9), ('kokoro', 10), ('hayate', 11), ('leifang', 12), ('ayane', 13), ('eliot', 14), ('lamariposa', 15),
        ('alpha152', 16), ('tengu', 17), ('spartan458', 18), ('bradwong', 19), ('christie', 20), ('hitomi', 21), ('bayman', 24)]
-BGM = [(k, CHARS[c][0], c) for k, c in BGM] + [('main_menu', 'Main menu', None), ('demo', 'Opening demo', None), ('training', 'Training', None), ('gallery', 'Gallery', None)]
+BGM = [(k, CHARS[c][0], c) for k, c in BGM] + [('main_menu', 'Main menu', None), ('demo', 'Opening demo', None), ('training', 'Training', None), ('gallery', 'Gallery', None), ('mods', 'Mods', None)]
 BGM += [(k + '_remix', n + ': Remix', c) for k, n, c in BGM if c is not None]     # what plays in The Crash Club
 
 OPTIONS = [  # key, label, what it does, values

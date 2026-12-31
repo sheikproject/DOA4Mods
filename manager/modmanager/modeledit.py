@@ -179,7 +179,7 @@ class Model:
     def drop(self, which):
         """without these textures. The others keep their numbers (the game and other files know them by number), so a tiny empty picture stays"""
         t = T.Tpr(self.write()).textures
-        if any(t[i].role != 'Not used' and (t[i].uses or t[i].extra) for i in which):
+        if any(not t[i].unused for i in which):
             raise ValueError('this texture is still used')
         at = lambda d, w: u32(d, w) & 0xFFFFF000
         for i in which:
@@ -199,19 +199,50 @@ class Model:
                                 struct.pack_into('>I', x, w, u32(x, w) - cut)
             struct.pack_into('>3I', d, 0x10, 0x80400002, a | 0x40 | T.DXT1, 3 << 13 | 3)
             struct.pack_into('>2I', d, 0x20, u32(d, 0x20) & ~0x3C0, u32(d, 0x24) & 0xFFF)
+        self.white, self.flat = (None if h in which else h for h in (self.white, self.flat))
+        self.right = {k: v for k, v in self.right.items() if k not in which and v not in which}
+        self.blanks = {k: v for k, v in self.blanks.items() if k not in which}
         self.pics = None
         self.first = self.write()       # the pictures are in other places now
 
     def helper(self, what):
         """white, or a normal map without bumps"""
+        if getattr(self, what) is None:         # one that is there already, but not one that gets dirt or is changed while it is wet
+            taken = {u32(b, p + 8) for ob in self.objs for b in ob.meshes for p in self.layers(b)[:1]} | {x for r in self.own.values() for x in r}
+            taken |= {q['worn']['shine'] for q in (self.look(o, m) for o, ob in enumerate(self.objs) for m in range(len(ob.meshes))) if (self.own.get(q['worn']['colour']) or [None] * 3)[2] is not None}
+            setattr(self, what, next((t for t in range(len(self.tx)) if self.blank(t) == what and t not in taken), None))
         if getattr(self, what) is None:
             p = np.full((4, 4, 4), 255, np.uint8) if what == 'white' else ((T.DXT5, 4, 4, W.FLAT), True)
             setattr(self, what, self.add_pictures([p], False))
         return getattr(self, what)
 
-    def plain(self, t):
-        """a picture of 4 x 4: white, or a normal map without bumps"""
-        return u32(self.tx[t], 0x18) == (3 << 13 | 3)
+    def blank(self, t):
+        """'white' or 'flat' (a normal map without bumps): a picture of 4 x 4 that does nothing, for a shader that wants one. None: a real picture"""
+        d = self.tx[t]
+        f, a = u32(d, 0x14) & 63, u32(d, 0x14) & 0xFFFFF000
+        n = {T.DXT1: 8, T.DXT5: 16}.get(f)
+        if u32(d, 0x18) != (3 << 13 | 3) or not n or a + n > len(self.pool):
+            return None
+        c = np.frombuffer(bytes(self.pool[a:a + n]), np.uint8).reshape(-1, 2)[:, ::-1].reshape(1, n)
+        v = [int(x) for x in T.picture(f, 4, 4, c)[0, 0]] + [0, 255]
+        v = [v[min(5, u32(d, 0x1C) >> 1 + 3 * k & 7)] for k in range(4)]
+        return 'white' if min(v) >= 250 else 'flat' if abs(v[0] - 128) < 5 and abs(v[1] - 128) < 5 and v[2] >= 250 else None
+
+    def empty(self, worn):
+        """the slots where the part has nothing, or only a blank picture for the shader"""
+        return {s for s, t in worn.items() if t is None or t < len(self.tx) and self.blank(t) == {'light': 'white', 'shine': 'white', 'normal': 'flat'}.get(s, '')}
+
+    def real(self, q):
+        """what a part wears, without the blank pictures. A blank specular one stays where the wet one takes its place"""
+        keep = {'shine'} if (self.own.get(q['worn']['colour']) or [None] * 3)[2] is not None else set()
+        return {s: None if s in q['empty'] - keep else t for s, t in q['worn'].items()}
+
+    @staticmethod
+    def needs(worn):
+        """the form of vertices that the shader for these pictures reads"""
+        if worn['normal'] is not None or worn['light'] is not None and worn['shine'] is not None:
+            return 3
+        return 2 if any(worn[s] is not None for s in ('reflection', 'light', 'shine')) else 1
 
     # ------------------------------------------------------------ the look of a part
 
@@ -234,7 +265,7 @@ class Model:
         test, ref = struct.unpack_from('>2I', b, 0x60)
         q = at[0] if at else None
         move, mark = ((0.0, 0.0), 0) if q is None else (struct.unpack_from('>2f', b, q + 0x30) if u32(b, q + 0x38) else (0.0, 0.0), u32(b, q + 0x3C))
-        return dict(colour=list(v[:3]), shade=list(v[4:7]), shine=list(v[8:11]), power=v[12], worn=worn, shader=sh,
+        return dict(empty=self.empty(worn), colour=list(v[:3]), shade=list(v[4:7]), shine=list(v[8:11]), power=v[12], worn=worn, shader=sh,
                     wet=dirt.amounts(mark)[0], dirt=dirt.amounts(mark)[1],
                     see='solid' if not blend and not test else 'cut' if not blend or test and ref >= 64 else 'add' if (src, dst) == (1, 1) or dst == 1 else 'soft',
                     both=u32(b, 0x70) == 0, scroll=list(move), pictures=mark >> 16 & 0xFF if mark >> 24 == 0xF1 else 0, hold=mark >> 8 & 0xFF if mark >> 24 == 0xF1 else W.HOLD)
@@ -299,13 +330,7 @@ class Model:
         along: the part only comes along with another one, its vertices have this form already"""
         ob = self.objs[o]
         b, now = ob.meshes[m], self.look(o, m)
-        worn = {**now['worn'], **put}
-        # what the shader only wants to have, and nobody chose
-        for k in ('light', 'normal'):
-            if k not in put and worn[k] is not None and self.plain(worn[k]):
-                worn[k] = None
-        if 'shine' not in put and worn['shine'] is not None and worn['shine'] == self.white:
-            worn['shine'] = None
+        worn = {**now['worn'], **{k: self.real(now)[k] for k in ('light', 'normal', 'shine')}, **put}      # without what only the shader wants
         if worn['colour'] is None:
             worn['colour'] = self.helper('white')
         if put.get('colour') is not None and now['worn']['colour'] in self.own:       # its dirt and bruises come along
@@ -322,14 +347,25 @@ class Model:
             raise ValueError('a part with a reflection cannot have a UV light or a specular picture. Take them away first')
         form = FORMS[old]
         # the game's plain shader (20) never looks at a specular texture, and the one with a UV light (22) neither
-        want = max(0 if along else form, 3 if worn['normal'] is not None or worn['light'] is not None and worn['shine'] is not None else
-                   2 if any(worn[s] is not None for s in ('reflection', 'light', 'shine')) else 1)
+        want = max(0 if along else form, self.needs(worn))
         if worn['reflection'] is not None:
             want = 2
         if along:
             if want > along or want < along == 3 and worn['reflection'] is not None:
                 raise ValueError('this part shares its points with a part that has a reflection or a normal map, and a part can only have one of them')
             want = along
+        mates = None
+        if not along and want == form > self.needs(worn) and any(t is None for t in put.values()):
+            # a picture was taken away: back to the simpler shader, or the part would keep the shine of the one with a normal map.
+            # The parts that share points with it have to come along, so not while one of them still needs its pictures
+            less = max([self.needs(self.real(q)) if q['shader'] in FORMS else 9
+                        for q in (self.look(o, k) for k in self.group(o, m)[1:])] + [self.needs(worn)])
+            if less < form:
+                try:
+                    mates = self.reform(o, m, less)
+                    want = less
+                except ValueError:      # its points cannot be moved: blank pictures then
+                    pass
         if want == 3:
             sh = 0x3C if worn['shine'] is not None else 0x34
             worn['light'] = self.helper('white') if worn['light'] is None else worn['light']
@@ -347,7 +383,7 @@ class Model:
             worn['shine'] = self.as_specular(worn['shine'])
         if sh != old:
             if want != form and not along:
-                for k in self.reform(o, m, want):
+                for k in self.reform(o, m, want) if mates is None else mates:
                     self.wear(o, k, want)
             anim = bytes(b[self.layers(b)[0] + 0x30:self.layers(b)[0] + 0x40])
             bump = struct.pack('>4f', 0, 1, 0, 0) if want == 3 else b''
@@ -448,6 +484,23 @@ class Model:
         """the slots of a part that can get a picture"""
         return SLOTS if self.look(o, m)['shader'] in FORMS else SLOTS[:1]
 
+    def lists(self, ob, decl):
+        """the lists of vertices of every mesh with this decl"""
+        ib = self.ib[u32(ob.decls[decl], 8)]
+        return {k: np.frombuffer(self.pool, '>u2', u32(x, 0x14), (u32(ib, 12) & ~3) + 2 * u32(x, 0x10)).astype(int)
+                for k, x in enumerate(ob.meshes) if u32(x, 8) == decl}
+
+    def group(self, o, m):
+        """this mesh and the ones that share vertices with it, or with each other"""
+        ob = self.objs[o]
+        lists = self.lists(ob, u32(ob.meshes[m], 8))
+        group, more = [m], True
+        while more:
+            have = np.unique(np.concatenate([lists[k] for k in group]))
+            more = [k for k, x in lists.items() if k not in group and np.isin(x[x != 0xFFFF], have).any()]
+            group += more
+        return group
+
     def reform(self, o, m, want):
         """the vertices of one mesh again with the UV sets and tangents that another shader reads, as a decl of its own. The .cat's
         words for them follow. -> the other meshes that use some of the same vertices: they come along"""
@@ -455,25 +508,22 @@ class Model:
         b = ob.meshes[m]
         was = u32(b, 8)
         d = ob.decls[was]
-        if len(ob.decls) >= 32:             # with more of them the game moves nothing in this object
-            raise ValueError('this part is made of too many pieces for another kind of texture')
         words = {}
         if self.cat and len(self.cat) >= 0x20:
             self.cat, words = own_lists(self.cat)
+        # the place of a decl that no mesh and nothing in the .cat uses any more, or a new one
+        busy = {u32(x, 8) for x in ob.meshes} | {u32(self.cat, a) >> 24 & 0x7F for a, (q, _) in words.items() if q == o}
+        to = next((k for k in range(len(ob.decls)) if self.cat and k not in busy), len(ob.decls))
+        if to >= 32:                        # with more of them the game moves nothing in this object
+            raise ValueError('this part is made of too many pieces for another kind of texture')
         if u32(d, 0x20) and self.cat is None:
             raise ValueError('its .cat file is missing, and the game moves this part with it')
         el, p = [], 0x30
         while struct.unpack_from('>H', d, p)[0] != 0xFF:
             el.append((*struct.unpack_from('>HI', d, p + 2), u32(d, p + 8)))
             p += 12
-        ib = self.ib[u32(d, 8)]
-        lists = {k: np.frombuffer(self.pool, '>u2', u32(x, 0x14), (u32(ib, 12) & ~3) + 2 * u32(x, 0x10)).astype(int)
-                 for k, x in enumerate(ob.meshes) if u32(x, 8) == was}
-        group, more = [m], True
-        while more:
-            have = np.unique(np.concatenate([lists[k] for k in group]))
-            more = [k for k, x in lists.items() if k not in group and np.isin(x[x != 0xFFFF], have).any()]
-            group += more
+        lists = self.lists(ob, was)
+        group = self.group(o, m)
         ix = np.concatenate([lists[k] for k in group])
         n = len(ix)
         t = u32(d, 0)
@@ -501,15 +551,15 @@ class Model:
             rows.append(c)
         e += struct.pack('>3I', 0xFF0000, NONE, 0)
         data = np.concatenate(rows, 1).tobytes()
-        ob.decls.append(bytearray(W.pad(struct.pack('>12I', 0x30 + len(e) + 15 & ~15, 1, len(self.ib), n, len(order) + 1, len(used), want, *struct.unpack_from('>5I', d, 0x1C)) + e) +
-                                  struct.pack('>4I', len(self.vb), at, 0, 0)))
+        ob.decls[to:to + 1] = [bytearray(W.pad(struct.pack('>12I', 0x30 + len(e) + 15 & ~15, 1, len(self.ib), n, len(order) + 1, len(used), want, *struct.unpack_from('>5I', d, 0x1C)) + e) +
+                                  struct.pack('>4I', len(self.vb), at, 0, 0))]
         for _ in range(3 if u32(d, 0x20) else 1):           # what the game moves is there three times
             self.vb.append(bytearray(struct.pack('>5I', 0x10001, 0, 0xFFFF0000, self.put(data) | 3, (len(data) + 15 & ~15) | 2)))
         data = ix.astype('>u2').tobytes()
         self.ib.append(bytearray(struct.pack('>5I', 0x20001, 0, 0xFFFF0000, self.put(data), len(data) + 15 & ~15)))
         first = 0
         for k in group:
-            struct.pack_into('>I', ob.meshes[k], 8, len(ob.decls) - 1)
+            struct.pack_into('>I', ob.meshes[k], 8, to)
             struct.pack_into('>I', ob.meshes[k], 0x10, first)
             first += len(lists[k])
         if words:
@@ -518,7 +568,7 @@ class Model:
                 w = u32(cat, a)
                 v, rest = divmod(w & 0xFFFFFE, size)
                 if q == o and w >> 24 & 0x7F == was and v < u32(d, 0x14) and new[v] != 0xFFFF:
-                    struct.pack_into('>I', cat, a, w & 0x80000001 | len(ob.decls) - 1 << 24 | int(new[v]) * at + rest)
+                    struct.pack_into('>I', cat, a, w & 0x80000001 | to << 24 | int(new[v]) * at + rest)
             self.cat = bytes(cat)
         return group[1:]
 
