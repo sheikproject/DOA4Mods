@@ -52,7 +52,7 @@ def make(xex, out):
         for a, _, k in thunks: f.write(struct.pack('<I44s', a, k.encode()))
         for w in words: f.write(struct.pack('<2I', *w))
         f.write(img)
-    compile_c(SRC / 'bridge.c', out / 'winmm.dll', '/link /DLL /DEF:"%s"' % (SRC / 'winmm.def'))
+    compile_c(SRC / 'bridge.c', out / 'winmm.dll', '/link /DLL')
     for f in ('winmm.lib', 'winmm.exp'): (out / f).unlink(missing_ok=True)
     print('base %X, start %X, %d functions of the console, %s bytes' % (base, base + entry, len(thunks), (out / 'winmm.dll').stat().st_size))
 
