@@ -25,6 +25,7 @@ import gamedata as G
 import mods as M
 import newini
 import oneclick
+import recomp
 import shine
 import updater
 from lights import SELECT as LIGHTS
@@ -444,7 +445,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
 
     def view_frame(self):
         if self.lib and self.modal and self.modal['kind'] == 'old':
-            return SMALL_VIEW
+            return None if self.modal.get('stages') else SMALL_VIEW
         if (self.modal and self.modal['kind'] != 'heads') or not self.cur or not self.lib:
             return None   # (the head list leaves it free: it shows the head under the cursor)
         return SMALL_VIEW if self.tab == COSTUMES else BIG_VIEW if self.tab in (ALPHA, SPECULAR, EFFECTS) else TEX_VIEW if self.tab == TEXTURES else None
@@ -470,7 +471,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
         look = None if old else self.look_of() if self.tab == ALPHA or (self.tab == COSTUMES and self.lib.is_alpha(s)) else None
         mats = {} if old else self.mats_of()
         w = None if old else self.me_on()
-        want = (tuple(self.model['paths'] if old else self.me_shown()), str(look), str(sorted((w['looks'] if w else mats).items())))
+        want = (tuple(self.model['paths'] if old else self.me_shown()), str(look), str(sorted((w['looks'] if w else mats).items())) + ('' if old else self.me_wet_key()))
         x, y = self.off[0] + (box[0] + 2) * self.scale, self.off[1] + (box[1] + 2) * self.scale
         w, h = int((box[2] - box[0] - 4) * self.scale), int((box[3] - box[1] - 4) * self.scale)
         k = min(1.0, 1024 / max(w, h, 1))
@@ -507,7 +508,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
             for (p, o, m), v in self.model['mats']:
                 now = mats.get((p, o, m), v[:4])
                 if not old and not self.model.get('stage'):
-                    v = self.me_values((p, o, m), v)
+                    v = self.me_wet((p, o, m), self.me_values((p, o, m), v))
                     now = list(v[:4])
                     if self.shown_colors.get((p, o, m)) != v[4:12]:
                         self.preview.send('color %d %d %d %s' % (p, o, m, ' '.join('%g' % x for x in v[4:12])))
@@ -879,7 +880,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
         self.btn(im, (box[0] + 12, box[3] - 36, box[0] + 152, box[3] - 8), 'ADD FILES...', self.add_files,
                  'Add a costume from this PC: its .tpr and .cat files, or a .zip / .7z / .rar with them inside')
         self.btn(im, (box[0] + 312, box[3] - 36, box[0] + 452, box[3] - 8), 'IMPORT...', self.old_menu,
-                 'Add costumes from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core')
+                 'Add costumes from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core, and the stages of DOA1 Ultimate')
         self.btn(im, (box[0] + 162, box[3] - 36, box[0] + 302, box[3] - 8), 'GET MODS', lambda: self.go(BANANA), 'Find and download costumes from GameBanana')
         # the chosen costume
         self.draw_view(im, SMALL_VIEW)
@@ -1030,6 +1031,8 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
             c = self.modal.get('shown')
             got = self.old['made'].get(c.key) if c else ''
             text = got if got and isinstance(got, str) else 'Loading...'
+            if self.modal.get('stages') and isinstance(got, list):
+                return self.old_picture(im, box, got[0][1])
         else:
             f = self.lib.files(self.section(), self.hair_i)
             text = {'mod': '', 'game': 'No preview: this model was not found in your game folder', 'missing': 'The model file (.tpr) is missing from your mods folder'}[f['tpr'][1]] \
@@ -1676,6 +1679,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
             return self.draw_original(im)
         if not st:
             s.text(im, 412, 300, 'You have not added any stages yet', 22, DIM, 'c')
+        self.btn(im, (396, TOP + 8, 508, TOP + 36), 'DOA1U...', self.old_stages, 'Add the stages of DOA1 Ultimate')
         self.btn(im, (518, TOP + 8, 636, TOP + 36), 'IMPORT', self.add_files, 'Add a stage from this PC: its .tpr or s.._dat.bin file, or a .zip / .7z / .rar')
         self.btn(im, (646, TOP + 8, 772, TOP + 36), 'HIDDEN', self.add_stage, 'Add a stage that is on the game disc but cannot be picked in the game')
         box = (800, TOP, 1240, BOTTOM)
@@ -2200,7 +2204,92 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
         out.append(('Game folder', self.conf.get('game', ''), "Your copy of the game, used for the menus and for previews of the game's costumes", lambda d: self.ask_game()))
         have = [g for g in self.old_places()]
         out.append(('Old game folders', '%d of 4 set' % len(have) if have else 'Not set', 'Where you have DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core, so the import does not ask every time', lambda d: self.old_places_menu()))
+        pc = self.conf.get('recomp')
+        out.append(('PC Recomp', pc if pc and recomp.is_recomp(pc) else 'Not set', 'Use your mods in Dead or Alive 4 Online, the PC version of the game', lambda d: self.recomp_menu()))
         return out
+
+    # -- the PC version of the game (recomp.py)
+    def recomp_menu(self):
+        pc = self.conf.get('recomp')
+        if not pc or not recomp.is_recomp(pc):
+            return self.ask_recomp()
+        have, state = recomp.ours(recomp.place(pc)), recomp.mod_state(pc)
+        self.modal = dict(kind='menu', title='PC RECOMP', sel=0, lines=[
+            'doa4mods brings your costumes, stages, music, Alpha looks and all of its menus to Dead or Alive 4 Online.',
+            "The Recomp's own extra costumes and stages are off while it is installed. Remove it before you play online.",
+            'You can also add only your costumes, without doa4mods. They are in the CUSTOM list on character select.'],
+            items=[({'': 'Install doa4mods', 'old': 'Update doa4mods', 'new': 'Install doa4mods again'}[state], self.recomp_install)] +
+                  [('Remove doa4mods', self.recomp_uninstall)] * bool(state) +
+                  [('Update the costumes' if have else 'Add only my costumes', self.recomp_write)] +
+                  [('Remove my costumes from it', self.recomp_remove)] * have + [('Choose another folder...', self.ask_recomp), ('Close', None)])
+        self.dirty = True
+
+    def ask_recomp(self):
+        d = filedialog.askdirectory(title='Folder of Dead or Alive 4 Online (the PC Recomp)', initialdir=self.conf.get('recomp') or None)
+        if not d:
+            return
+        if not recomp.is_recomp(d):
+            return self.say('%s was not found in this folder' % recomp.EXE, RED, 8)
+        self.conf['recomp'] = d
+        self.save_conf()
+        self.recomp_menu()
+
+    def recomp_install(self):
+        try:
+            used = recomp.mod_install(self.conf['recomp'], self.lib.folder)
+        except (OSError, ValueError) as e:
+            return self.say(str(e)[:1].upper() + str(e)[1:], RED, 10)
+        if used != self.lib.folder and not recomp.same(used, self.lib.folder):
+            self.modal = dict(kind='menu', title='PC RECOMP', sel=0, lines=[
+                'doa4mods is installed. The Recomp already has its own folder %s\\DOA4Mods, so it uses the mods in there.' % used.parent.name,
+                'To use the mods of this list, rename that folder and install doa4mods again.'], items=[('OK', None)])
+            self.dirty = True
+        else:
+            self.say('doa4mods is installed in the PC Recomp. It uses the mods of this list', GREEN, 10)
+
+    def recomp_uninstall(self):
+        try:
+            recomp.mod_remove(self.conf['recomp'])
+            self.say('doa4mods was removed from the PC Recomp. Your mods folder did not change')
+        except OSError:
+            self.say('Close the PC Recomp first, then try again', RED, 8)
+
+    def recomp_write(self):
+        if self.recomp_busy:
+            return
+        self.recomp_busy, pc, folder, game = True, self.conf['recomp'], self.lib.folder, self.lib.game
+        self.say('Adding your costumes to the PC Recomp...', WHITE, 600)
+
+        def progress(k, n):
+            self.say('Adding your costumes to the PC Recomp: %d of %d' % (k + 1, n), WHITE, 600)
+
+        def job():
+            return recomp.write(M.Library(folder, game), pc, progress, lambda: self.closed)
+
+        def done(r, e):
+            self.recomp_busy = False
+            if e:
+                return self.say('That did not work: %s' % e, RED, 10)
+            n, left = r
+            self.say('%d costumes added to the PC Recomp' % n, GREEN, 8)
+            if left:
+                why = {}
+                for name, text in left:
+                    why.setdefault(text, []).append(name)
+                rows = ['%s: %s' % (', '.join(v[:6]) + (' and %d more' % (len(v) - 6) if len(v) > 6 else ''), t) for t, v in why.items()]
+                self.modal = dict(kind='menu', title='PC RECOMP', sel=0, lines=['%d costumes were added. %d could not be added:' % (n, len(left))] + rows[:5] +
+                                  ['...'] * (len(rows) > 5), items=[('OK', None)])
+            self.dirty = True
+        self.later(job, done)
+
+    def recomp_remove(self):
+        try:
+            recomp.remove(self.conf['recomp'])
+            self.say('Your costumes were removed from the PC Recomp. Your mods folder did not change')
+        except (OSError, ValueError) as e:
+            self.say('Close the PC Recomp first, then try again' if isinstance(e, OSError) else str(e), RED, 8)
+
+    recomp_busy = False
 
     def draw_options(self, im):
         s = self.skin
@@ -2208,27 +2297,27 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
         self.panel(im, box)
         rows = self.option_rows()
         self.row[OPTIONS] %= len(rows)
-        y = TOP + 10
+        y = TOP + 8
         for i, (label, value, tip, change) in enumerate(rows):
             if i == len(G.OPTIONS):
-                y += 10
-            b = (46, y, 694, y + 27)
+                y += 6
+            b = (46, y, 694, y + 23)
             hot = self.hit(b, lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(1)), tip, ('opt', i))
             on = i == self.row[OPTIONS]
             if on or hot:
                 s.glow(im, b, (40, 96, 190) if on else (60, 70, 76))
             if on:
                 self.tip = self.tip or tip
-            s.text(im, 62, y + 5, label, 20, YELLOW if on else WHITE)
+            s.text(im, 62, y + 4, label, 20, YELLOW if on else WHITE)
             if i < len(G.OPTIONS):
-                s.text(im, 600, y + 5, value, 20, YELLOW if on else GREEN if value == 'On' else WHITE, 'c')
-                s.put(im, s.arrow('left', 20), 530, y + 5)
-                s.put(im, s.arrow('right', 20), 652, y + 5)
-                self.hit((524, y, 556, y + 30), lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(-1)), tip, ('optl', i))
+                s.text(im, 600, y + 4, value, 20, YELLOW if on else GREEN if value == 'On' else WHITE, 'c')
+                s.put(im, s.arrow('left', 20), 530, y + 4)
+                s.put(im, s.arrow('right', 20), 652, y + 4)
+                self.hit((524, y, 556, y + 24), lambda i=i, c=change: (self.row.__setitem__(OPTIONS, i), c(-1)), tip, ('optl', i))
             else:
                 t = value if s.width(value, 16) < 440 else '..' + value[-1 * max(1, int(len(value) * 420 / s.width(value, 16))):]
-                s.text(im, 680, y + 7, t, 16, DIM, 'r')
-            y += 28
+                s.text(im, 680, y + 6, t, 16, DIM, 'r')
+            y += 23
         self.btn(im, (52, BOTTOM - 72, 342, BOTTOM - 44), 'EXPORT MODELS FROM .AFS...', self.export_afs, "Copy models out of the game's .afs files (chrone.afs, stg.afs ...), so you can open them in Blender")
         self.btn(im, (352, BOTTOM - 72, 682, BOTTOM - 44), 'UPDATES...', self.up_open, 'See what changed in each version, and get the newest one')
         self.btn(im, (52, BOTTOM - 36, 192, BOTTOM - 8), 'UNDO', self.undo, 'Undo the last change to your mod list', enabled=bool(self.lib.undo))
@@ -2704,6 +2793,7 @@ class App(ModelTab, TexTab, MusicTab, OldGames):
 
     # ------------------------------------------------------------ input
 
+    SPEC = SPECULAR
     me_page = SPECULAR          # the page of the model editor that was open last
 
     def go(self, tab):

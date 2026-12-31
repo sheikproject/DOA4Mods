@@ -7,6 +7,7 @@ from tkinter import colorchooser, filedialog
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
+import dirt
 import gamedata as G
 import textures as T
 
@@ -211,7 +212,8 @@ class TexTab:
         for part in (self.tx_side,):
             t = self.tx_part(part)
             if t:
-                out += sorted(((part, i) for i in range(len(t.textures))), key=lambda k: not t.textures[k[1]].uses)
+                out += sorted(((part, i) for i in range(len(t.textures))), key=lambda k: t.textures[k[1]].role == 'Not used')
+                out = [k for k in out if not t.textures[k[1]].removed]
         return out
 
     def tx_key(self, k=None):
@@ -316,6 +318,7 @@ class TexTab:
             if self.canvas.itemcget(self.tx_item, 'state') != 'hidden':
                 self.canvas.itemconfigure(self.tx_item, state='hidden')
             self.tx_stale = True
+        self.me_dust_tick()
         if self.view_state_now == 'shown' and self.preview.tex_ready() and self.model:
             self.tx_push()
         if on and self.tx_stale:
@@ -327,6 +330,7 @@ class TexTab:
     def tx_resend(self):
         """a fresh model in the viewer: it has the file's textures"""
         self.tx_send = {k: None for k in self.tx_mine()}
+        self.me_dusty = {}
 
     def tx_push(self):
         if self.tx_flash:
@@ -347,7 +351,20 @@ class TexTab:
         k, box = self.tx_send.popitem()
         t, e = self.tx_part(k[0]), self.tx_edit.get(self.tx_key(k)) if self.model['paths'][2 * k[0]] else None
         if t and k[1] < len(t.textures):
-            self.preview.texture(k[0], k[1], e.out() if e else t.decode(k[1]), box)
+            def picture(i):
+                e = None if i is None or i >= len(t.textures) else self.tx_edit.get(self.tx_key((k[0], i)))
+                return e.out() if e else None if i is None or i >= len(t.textures) else t.decode(i)
+            now = self.me_dusty.get(k)
+            if isinstance(now, int):                    # wet: another specular texture
+                px, box = picture(now), None
+            else:
+                px = e.out() if e else t.decode(k[1])
+                if now:
+                    size, box = px.shape[1::-1], None
+                    own = [p if p is None or p.shape[1::-1] == size else np.asarray(Image.fromarray(p).resize(size)) for p in map(picture, now[2])]
+                    px = dirt.on_picture(px, dirt.LEVELS, now[0], now[1], t.textures[k[1]].addr >> 12, self.me_kinds()[1], own)
+            if px is not None:
+                self.preview.texture(k[0], k[1], px, box)
 
     def tx_find(self):
         """the parts of the model with this texture light up for a moment"""
@@ -581,6 +598,31 @@ class TexTab:
         else:
             self.say('Nothing to undo in this texture', DIM)
 
+    def tx_remove(self):
+        """textures that nothing uses leave the model"""
+        t, k = self.tx_now()[0], self.tx_i
+        if not t:
+            return
+        free = [q for q in self.tx_list() if self.tx_part(q[0]).textures[q[1]].role == 'Not used']
+
+        def drop(ks):
+            keys = [self.tx_key(q) for q in ks]
+            if self.me_do(lambda w: w['models'][k[0]].drop([i for _, i in ks])):
+                for q in keys:
+                    self.tx_edit.pop(q, None)
+                left = self.tx_list()
+                if left and self.tx_i not in left:
+                    self.tx_pick(left[0])
+                self.say('%d texture%s removed. Save to keep this change' % (len(ks), 's' * (len(ks) > 1)), GREEN, 8)
+        items = [('This texture', lambda: drop([k]))] if k in free else []
+        items += [('All %d textures that are not used' % len(free), lambda: drop(free))] if len(free) > (k in free) else []
+        if not items:
+            return self.say('Every texture here is used. First choose another texture for its parts on the PICTURES page', YELLOW, 9)
+        self.modal = dict(kind='menu', title='REMOVE', sel=0, items=items, lines=[
+            'No part of this model uses %s.' % ('it' if k in free else 'these textures') if k in free else 'The texture you chose is still used by the model, so it stays. You can remove the unused ones.',
+            "In the game's original costumes, keep them: the game can use them by itself, for example in animations. To get a texture back, press UNDO on the PARTS page."])
+        self.dirty = True
+
     def tx_reset(self):
         _, e = self.tx_now()
         if e and e.changed:
@@ -703,6 +745,7 @@ class TexTab:
                 for (p, i), v in px.items():
                     if p == part:
                         t.replace(i, v)
+                t.fit_own()
                 data[part] = bytes(t.b)
             return data
 
@@ -872,6 +915,8 @@ class TexTab:
         y = y0 + 70 + 3 * ROW + 3
         w, h = (e.out().shape[1::-1]) if e else (t.w, t.h)
         s.text(im, x0 + 12, y - 1, '%s %d   %s' % ('Texture' if stage else 'Head' if self.tx_i[0] else 'Body', self.tx_i[1], NAMED.get(t.role, t.role)), 16, DIM)
+        if not stage:
+            self.btn(im, (x1 - 84, y - 3, x1 - 8, y + 17), 'REMOVE', self.tx_remove, 'Remove this texture, or all textures that no part uses', size=12)
         fmt = self.tx_part(self.tx_i[0]).saved_as(self.tx_i[1], e.out()) if e and e.changed and t.can_edit else t.format     # what saving makes of it
         s.text(im, x0 + 12, y + 17, '%d x %d   %s' % (w, h, T.NAMES.get(fmt, '')), 16, DIM)
         note = t.role == 'Colour' and (('see', 'See-through') if 'see' in t.drawn else ('cut', 'Cut-out') if 'cut' in t.drawn else ('solid', 'Always solid'))

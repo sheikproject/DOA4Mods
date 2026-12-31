@@ -7,6 +7,7 @@ import struct
 
 import numpy as np
 
+import dirt
 import shine
 import textures as T
 import tprwrite as W
@@ -33,6 +34,25 @@ def kids(b):
     o = [u32(b, t + 4 * k) for k in range(n)]
     q = sorted(set(o)) + [u32(b, 0x10)]
     return [bytes(b[x:q[q.index(x) + 1]]) for x in o]
+
+
+def specular(p):
+    """a specular picture as the game reads it: a part with a normal map only looks at its transparency (3C, 40), one without only at its colors
+    (28). So a pattern that is in one of them goes into the other too. p itself when there is nothing to do"""
+    a, c = p[..., 3].astype(int), p[..., :3]
+    if a.min() == a.max():
+        a = c.max(-1).astype(int)
+        if a.min() == a.max():
+            return p
+        out = p.copy()
+    elif c.min() >= 200:                # white: the ones of DOA5, drops on nothing. The brightest shine fully, and a third of the shine stays between them
+        a = 85 + np.minimum(a * 170 // max(int(np.percentile(a, 99.5)), a.max() // 4, 1), 170)
+        out = p.copy()
+        out[..., :3] = c * a[..., None] // 255
+    else:
+        return p
+    out[..., 3] = a
+    return out
 
 
 class Object:
@@ -84,6 +104,8 @@ class Model:
         self.tx, self.vb, self.ib = [[bytearray(b) for k, b in blocks if k == q] for q in (b'TX2D', b'VBUF', b'IBUF')]
         self.objs = [Object(g, i) for g, i in zip(kids(user[1]), kids(user[2]))]
         self.hie = [bytearray(h) for h in kids(user[3])]
+        self.own = dirt.own_list(tpr)       # {color texture: [dirt, bruises, wet specular]}, what doa4mods puts on it
+        self.right, self.blanks, self.pics = {}, {}, None      # as_specular, white_only
         self.white = self.flat = self.cat = None       # cat: its .cat file, which says which vertices the game moves
 
     # ------------------------------------------------------------ writing
@@ -98,9 +120,10 @@ class Model:
         for kind, d in every:
             table += struct.pack('>4s3I', kind, at + len(body) - 12, len(d), names - 12)
             body += W.pad(d, 4)
-        end = at + len(body) + 0x200 + 0xFFF & ~0xFFF
+        own = dirt.own_bytes(self.own)
+        end = at + len(body) + 0x200 + len(own) + 0xFFF & ~0xFFF
         pool = W.pad(bytes(self.pool), 0x1000)
-        return struct.pack('>4s3I', b'XPR2', end - 12, len(pool), len(every)) + table + body + bytes(end - at - len(body)) + pool
+        return struct.pack('>4s3I', b'XPR2', end - 12, len(pool), len(every)) + table + body + bytes(end - at - len(body) - len(own)) + own + pool
 
     def put(self, data):
         self.pool += bytes(-len(self.pool) % 0x1000)
@@ -153,6 +176,32 @@ class Model:
         box.objs, box.hie, box.vb, box.ib = [], [], [], []
         return self.absorb(box)[0]
 
+    def drop(self, which):
+        """without these textures. The others keep their numbers (the game and other files know them by number), so a tiny empty picture stays"""
+        t = T.Tpr(self.write()).textures
+        if any(t[i].role != 'Not used' and (t[i].uses or t[i].extra) for i in which):
+            raise ValueError('this texture is still used')
+        at = lambda d, w: u32(d, w) & 0xFFFFF000
+        for i in which:
+            d, a = self.tx[i], at(self.tx[i], 0x14)
+            starts = {at(x, w) for k, x in enumerate(self.tx) if k != i for w in (0x14, 0x24) if w == 0x14 or at(x, w)} | {at(x, 0xC) for x in self.vb + self.ib}
+            if a in starts:             # another number for the same picture needs it
+                a = self.put(bytes(0x1000))
+            else:
+                end = min([s for s in starts if s > a], default=len(self.pool) + 0xFFF & ~0xFFF)
+                cut = end - a - 0x1000
+                self.pool += bytes(-len(self.pool) % 0x1000)
+                self.pool[a:end] = bytes(0x1000)
+                for q, ws in ((self.tx, (0x14, 0x24)), (self.vb, (0xC,)), (self.ib, (0xC,))):
+                    for x in q:
+                        for w in ws:
+                            if x is not d and at(x, w) >= end:
+                                struct.pack_into('>I', x, w, u32(x, w) - cut)
+            struct.pack_into('>3I', d, 0x10, 0x80400002, a | 0x40 | T.DXT1, 3 << 13 | 3)
+            struct.pack_into('>2I', d, 0x20, u32(d, 0x20) & ~0x3C0, u32(d, 0x24) & 0xFFF)
+        self.pics = None
+        self.first = self.write()       # the pictures are in other places now
+
     def helper(self, what):
         """white, or a normal map without bumps"""
         if getattr(self, what) is None:
@@ -186,6 +235,7 @@ class Model:
         q = at[0] if at else None
         move, mark = ((0.0, 0.0), 0) if q is None else (struct.unpack_from('>2f', b, q + 0x30) if u32(b, q + 0x38) else (0.0, 0.0), u32(b, q + 0x3C))
         return dict(colour=list(v[:3]), shade=list(v[4:7]), shine=list(v[8:11]), power=v[12], worn=worn, shader=sh,
+                    wet=dirt.amounts(mark)[0], dirt=dirt.amounts(mark)[1],
                     see='solid' if not blend and not test else 'cut' if not blend or test and ref >= 64 else 'add' if (src, dst) == (1, 1) or dst == 1 else 'soft',
                     both=u32(b, 0x70) == 0, scroll=list(move), pictures=mark >> 16 & 0xFF if mark >> 24 == 0xF1 else 0, hold=mark >> 8 & 0xFF if mark >> 24 == 0xF1 else W.HOLD)
 
@@ -236,7 +286,13 @@ class Model:
             first = u32(b, p + 8)
             if count > 1 and (first == NONE or first + count > len(self.tx)):
                 raise ValueError('the pictures of the animation are not in the model')
-            struct.pack_into('>I', b, p + 0x3C, W.moving(count, max(1, min(255, hold))) if count > 1 else 0)
+            struct.pack_into('>I', b, p + 0x3C, dirt.with_amounts(W.moving(count, max(1, min(255, hold))) if count > 1 else 0, *dirt.amounts(u32(b, p + 0x3C))))
+
+    def set_feel(self, o, m, wet, dust):
+        """how wet and how dirty a part can get, 0 - 10 (doa4mods: wet.c, dirt.c)"""
+        b = self.objs[o].meshes[m]
+        for p in self.layers(b)[:1]:
+            struct.pack_into('>I', b, p + 0x3C, dirt.with_amounts(u32(b, p + 0x3C), wet, dust))
 
     def wear(self, o, m, along=0, **put):
         """another picture (its number, None: none) in the slots of a part. The shader follows from what it wears.
@@ -252,6 +308,8 @@ class Model:
             worn['shine'] = None
         if worn['colour'] is None:
             worn['colour'] = self.helper('white')
+        if put.get('colour') is not None and now['worn']['colour'] in self.own:       # its dirt and bruises come along
+            self.own.setdefault(put['colour'], list(self.own[now['worn']['colour']]))
         old = now['shader']
         if old not in FORMS:
             if along or any(k != 'colour' for k in put):
@@ -263,7 +321,9 @@ class Model:
         if worn['reflection'] is not None and (worn['light'] is not None or worn['shine'] is not None):
             raise ValueError('a part with a reflection cannot have a UV light or a specular picture. Take them away first')
         form = FORMS[old]
-        want = max(0 if along else form, 3 if worn['normal'] is not None else 2 if worn['reflection'] is not None or worn['light'] is not None else 1)
+        # the game's plain shader (20) never looks at a specular texture, and the one with a UV light (22) neither
+        want = max(0 if along else form, 3 if worn['normal'] is not None or worn['light'] is not None and worn['shine'] is not None else
+                   2 if any(worn[s] is not None for s in ('reflection', 'light', 'shine')) else 1)
         if worn['reflection'] is not None:
             want = 2
         if along:
@@ -282,7 +342,9 @@ class Model:
             sh = 0x28
             worn['shine'] = self.helper('white') if worn['shine'] is None else worn['shine']
         else:
-            sh = old if worn['shine'] is None and old in (0x01, 0x02) else 0x20
+            sh = old if old in (0x01, 0x02) else 0x20
+        if 'shine' in WORN[sh] and (sh != old or put.get('shine') is not None):
+            worn['shine'] = self.as_specular(worn['shine'])
         if sh != old:
             if want != form and not along:
                 for k in self.reform(o, m, want):
@@ -297,6 +359,90 @@ class Model:
             b = ob.meshes[m] = bytearray(bytes(b[:W.MESH]) + bump + rows)
         for s, p in zip(WORN[sh], self.layers(b)):
             struct.pack_into('>I', b, p + 8, NONE if worn[s] is None else worn[s])
+
+    def repair(self):
+        """parts with a specular texture that the game never shows (saved by doa4mods Mod Manager 1.31 and older) -> how many are right now"""
+        n = 0
+        for o, ob in enumerate(self.objs):
+            for m, b in enumerate(ob.meshes):
+                q = self.look(o, m)
+                if q['shader'] in (0x20, 0x22) and q['worn'].get('shine') is not None:
+                    try:
+                        self.wear(o, m, shine=q['worn']['shine'])
+                        n += 1
+                    except ValueError:
+                        pass
+        return n
+
+    def as_specular(self, t):
+        """the number of a texture of the model -> of one that works as a specular texture"""
+        if t is None or t == self.white:
+            return t
+        if t not in self.right:
+            self.pics = self.pics or T.Tpr(self.first)
+            p = self.pics.decode(t) if t < len(self.pics.textures) else None
+            new = p if p is None else specular(p)
+            self.right[t] = t if new is p else self.add_pictures([new], True)
+            self.right.setdefault(self.right[t], self.right[t])
+        return self.right[t]
+
+    def repair_pattern(self):
+        """white specular textures with their pattern in the transparency, on parts where the game only looks at the colors, and wet ones
+        -> how many are right now"""
+        n = set()
+        for o, ob in enumerate(self.objs):
+            for m, b in enumerate(ob.meshes):
+                q = self.look(o, m)
+                t = q['worn'].get('shine')
+                if q['shader'] == 0x28 and t is not None and self.white_only(t):
+                    struct.pack_into('>I', b, self.layers(b)[1] + 8, self.as_specular(t))
+                    n.add(t)
+        for r in self.own.values():
+            if r[2] is not None and self.as_specular(r[2]) != r[2]:
+                n.add(r[2])
+                r[2] = self.as_specular(r[2])
+        return len(n)
+
+    def white_only(self, t):
+        if t not in self.blanks:
+            self.pics = self.pics or T.Tpr(self.first)
+            p = self.pics.decode(t) if t < len(self.pics.textures) and u32(self.tx[t], 0x14) & 63 == T.DXT5 else None
+            self.blanks[t] = p is not None and p[..., :3].min() >= 200 and p[..., 3].min() < p[..., 3].max()
+        return self.blanks[t]
+
+    def twin(self, t):
+        """another number for the same picture"""
+        self.tx.append(bytearray(self.tx[t]))
+        return len(self.tx) - 1
+
+    def set_own(self, o, m, what, t):
+        """a picture of the model's own (its number, None: none) for the color texture of a part: 0 the dirt, 1 the bruises, 2 the specular
+        when it is wet. Every part with this color texture gets it"""
+        c = self.look(o, m)['worn']['colour']
+        if c is None:
+            raise ValueError('this part has no color texture')
+        if what == 2 and t is not None:
+            t = self.as_specular(t)
+            done, why = 0, None
+            others = {q['worn'].get('shine') for i, ob in enumerate(self.objs) for k in range(len(ob.meshes)) for q in (self.look(i, k),) if q['worn']['colour'] != c}
+            twins = {}                  # a specular texture of its own, so that the preview can change it for these parts only
+            for i, ob in enumerate(self.objs):
+                for k in range(len(ob.meshes)):
+                    q = self.look(i, k)
+                    if q['worn']['colour'] != c or not q['power'] > 0:
+                        continue
+                    try:                # the game can only change a specular texture where there is one
+                        s = self.helper('white') if q['worn'].get('shine') is None else q['worn']['shine']
+                        if s in others or q['worn'].get('shine') is None:
+                            twins.setdefault(s, None)
+                            twins[s] = self.twin(s) if twins[s] is None else twins[s]
+                            self.wear(i, k, shine=twins[s])
+                        done += 1
+                    except ValueError as e:
+                        why = e
+            if not done:
+                raise why or ValueError('this part has no specular, so it never looks wet')
+        self.own.setdefault(c, [None] * 3)[what] = t
 
     def can_wear(self, o, m):
         """the slots of a part that can get a picture"""
@@ -678,8 +824,9 @@ BONES = {'Head': 1, 'Chest': 0, 'Hips': 2, 'Left hand': 5, 'Right hand': 11, 'Le
 # the numbers of an effect, where they are in its record, and what they can be
 NUMBERS = {'speed': 4, 'every': 8, 'rise': 0xC, 'size': 0x10, 'growth': 0x14, 'strength': 0x18, 'fade': 0x1C, 'push': 0x20, 'drag': 0x24}
 FIRE = dict(kind='particles', speed=.3, every=1.0, rise=.005, size=1.2, growth=-.05, strength=.999, fade=-.1, push=.015, drag=.001, up=90.0, side=0.0, spread=45.0,
-            place=[0.0, 0.0, 0.0], bone=1, loop=True)
+            place=[0.0, 0.0, 0.0], bone=1, loop=True, when=0)      # when: 0 a taunt turns it on or off, 1 during attacks
 LIGHT = dict(FIRE, kind='light', size=1.0, spread=0.0)
+PETALS = dict(FIRE, size=1.0, growth=0.0, fade=-.03, every=2.0, rise=-.0006, push=.02, drag=.0004, spread=180.0, speed=.12, bone=0, place=[0.0, .1, 0.0])
 KINDS = {'particles': 0, 'fixed': 2, 'light': 3}        # turned to the camera, turned with the body, a light with a trail
 
 
@@ -691,8 +838,8 @@ def effect_list(cat):
         o = u32(cat, p + 4)
         if cat[p] == 12 and o not in (0, NONE):
             r = base + o
-            a, b, spread = struct.unpack_from('>2hH', cat, r + 0x28)
-            out.append(dict(at=p, kind={2: 'fixed', 3: 'light'}.get(cat[r + 1], 'particles'), bone=cat[r], loop=bool(cat[r + 3]),
+            a, b, spread, when = struct.unpack_from('>2h2H', cat, r + 0x28)
+            out.append(dict(at=p, kind={2: 'fixed', 3: 'light'}.get(cat[r + 1], 'particles'), bone=cat[r], loop=bool(cat[r + 3]), when=int(when == 1),
                             pictures=list(struct.unpack_from('>%dH' % cat[r + 2], cat, base + u32(cat, r + 0x40))),
                             up=a * 180 / 32768, side=b * 180 / 32768, spread=spread * 180 / 32768, place=list(struct.unpack_from('>3f', cat, r + 0x30)),
                             **{k: struct.unpack_from('>f', cat, r + v)[0] for k, v in NUMBERS.items()}))
@@ -717,7 +864,7 @@ def _write_effect(d, r, e):
     struct.pack_into('>4B', d, r, e['bone'], KINDS[e['kind']], len(e['pictures']), int(e['loop']))
     for k, at in NUMBERS.items():
         struct.pack_into('>f', d, r + at, e[k])
-    struct.pack_into('>2hHh', d, r + 0x28, _angle(e['up']), _angle(e['side']), min(0xFFFF, round(e['spread'] * 32768 / 180)), 0)
+    struct.pack_into('>2hHh', d, r + 0x28, _angle(e['up']), _angle(e['side']), min(0xFFFF, round(e['spread'] * 32768 / 180)), e.get('when', 0))
     struct.pack_into('>4f', d, r + 0x30, *e['place'], 0)
 
 

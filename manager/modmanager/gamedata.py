@@ -86,7 +86,7 @@ STAGE_PICTURE = {d['stage']: d['picture'] for d in (dict(k) for _, k in STAGE_PR
 BGM = [('zack', 0), ('tina', 1), ('jannlee', 2), ('ein', 3), ('hayabusa', 4), ('kasumi', 5), ('genfu', 6), ('helena', 7),
        ('leon', 8), ('bass', 9), ('kokoro', 10), ('hayate', 11), ('leifang', 12), ('ayane', 13), ('eliot', 14), ('lamariposa', 15),
        ('alpha152', 16), ('tengu', 17), ('spartan458', 18), ('bradwong', 19), ('christie', 20), ('hitomi', 21), ('bayman', 24)]
-BGM = [(k, CHARS[c][0], c) for k, c in BGM] + [('main_menu', 'Main menu', None), ('demo', 'Opening demo', None), ('training', 'Training', None)]
+BGM = [(k, CHARS[c][0], c) for k, c in BGM] + [('main_menu', 'Main menu', None), ('demo', 'Opening demo', None), ('training', 'Training', None), ('gallery', 'Gallery', None)]
 BGM += [(k + '_remix', n + ': Remix', c) for k, n, c in BGM if c is not None]     # what plays in The Crash Club
 
 OPTIONS = [  # key, label, what it does, values
@@ -95,6 +95,8 @@ OPTIONS = [  # key, label, what it does, values
     ('costume_rows', 'Costume rows', 'How many costumes the list on the select screen shows at once', [str(k) for k in range(1, 11)]),
     ('costume_tabs', 'Sort costumes by game', 'Costumes from DOA2 Ultimate, costumes from DOA3 and mods get their own lists on character select. Left and right change the list', '01'),
     ('skip_intro', 'Skip intro movie', 'The game starts without the Team Ninja movie', '01'),
+    ('wet_fighters', 'Wet fighters', 'Water makes fighters shiny and darker until they dry', '01'),
+    ('dirty_fighters', 'Dirty fighters', 'Falls leave dirt on the clothes and bruises on the skin. Water washes the dirt off', '01'),
     ('tag_all_stages', 'All stages in tag battles', 'Lets you use every stage in tag and team battles. Without it, only 3 can be used', '01'),
     ('keep_debris', 'Keep debris', 'Broken windows, boxes and branches stay on the ground during the fight', '01'),
     ('versus_music', 'Versus music', "Which song plays in versus: the game's playlist, player 1's song, player 2's song, or a random one", ['playlist', 'p1', 'p2', 'random']),

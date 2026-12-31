@@ -19,11 +19,12 @@ FLAT = np.frombuffer(bytes(8) + struct.pack('<2HI', 15 << 11 | 31 << 5 | 31, 16 
 class Mesh:
     """triangle strips with one texture"""
 
-    def __init__(self, strips, texture, see=False, both=False, colour=(1, 1, 1), shine=(.2, .2, .2), power=15, mirror=None, ambient=(1, 1, 1), glow=False, film=False):
+    def __init__(self, strips, texture, see=False, both=False, colour=(1, 1, 1), shine=(.2, .2, .2), power=15, mirror=None, ambient=(1, 1, 1), glow=False, film=False, paint=None):
         self.strips, self.texture, self.see, self.both, self.colour = strips, texture, see, both, colour
         self.shine, self.power, self.mirror, self.ambient = shine, power, mirror, ambient       # mirror: the picture it reflects
         self.film = film            # how many pictures its texture animation has: they follow its texture in the file
-        self.glow = glow            # it only adds light, like the glow of Zack's alien costume
+        self.paint = paint          # of a stage: it is not lit. 'solid', 'cut' (points of its picture are left out) or 'blend' (see-through)
+        self.glow = glow or bool(paint)            # it only adds light, like the glow of Zack's alien costume
 
 
 class Obj:
@@ -31,7 +32,7 @@ class Obj:
         self.name, self.parent, self.at = name, parent, at
         self.pos, self.nrm, self.uv, self.share = pos, nrm, uv, share
         self.meshes, self.bones, self.slot, self.tier, self.shapes = list(meshes), tuple(bones), slot, tier, shapes
-        self.made = None
+        self.made, self.like_hand = None, False       # like_hand: lit as the hands are
 
     def kind(self, mesh):
         """how the vertices of a mesh are stored: every shader of the game reads one form only"""
@@ -41,7 +42,7 @@ class Obj:
             return 'glow'
         # hands: the game turns the normals when the fingers bend, but not the tangents, so the light of 'smooth' would be too
         # strong on them. DOA4's own hands are 'plain' too
-        hand = self.shapes and self.name.startswith('hand')
+        hand = self.like_hand or self.shapes and self.name.startswith('hand')
         return 'mirror' if mesh.mirror is not None else 'smooth' if self.tier == HIGH and not hand else 'plain'
 
     def buffers(self):
@@ -156,7 +157,8 @@ def model(objs, images):
         # white, and a bump map without bumps: the shader that lights every pixel wants both
         images += [np.full((4, 4, 4), 255, np.uint8), ((T.DXT5, 4, 4, FLAT), True)]
     for image in images:
-        image, see = image if isinstance(image, tuple) else (image, False)
+        small, more = isinstance(image, tuple) and len(image) == 3, []
+        image, see = image[:2] if isinstance(image, tuple) else (image, False)
         swizzle = 0xD10
         if isinstance(image, tuple):
             fmt, w, h, blocks = image[:4]
@@ -164,13 +166,21 @@ def model(objs, images):
         else:
             (h, w), fmt = image.shape[:2], T.DXT5 if see else T.DXT1
             blocks = T.encode(T.blocks(image), fmt)
-        t = T.Texture.__new__(T.Texture)
-        t.w, t.h, t.format, t.tiled, t.pitch, t.addr = w, h, fmt, 1, (w + 127) & ~127, 0
-        n, cells = t.cells()
-        d = np.zeros(max(int(cells.max()) + n, t.pitch // 4 * (((h + 3) // 4 + 31) & ~31) * n), np.uint8)
-        d[cells[:, None] + np.arange(n)] = blocks.reshape(-1, 2)[:, ::-1].reshape(-1, n)
-        tx.append(struct.pack('>10I', 0x30001, 0, 0xFFFF0000, 0xFFFF0000, 0x80000002 | t.pitch // 32 << 22,
-                              put(d.tobytes()) | 0x40 | fmt, (h - 1) << 13 | (w - 1), swizzle, 0, 0x200))
+            while small and min(w >> len(more), h >> len(more)) >= 128:       # for what is seen from far away: half as big, a quarter ...
+                q = (more[-1] if more else image).astype(float)
+                more.append((q[::2, ::2] + q[1::2, ::2] + q[::2, 1::2] + q[1::2, 1::2]) / 4)
+
+        def tiled(w, h, blocks):
+            t = T.Texture.__new__(T.Texture)
+            t.w, t.h, t.format, t.tiled, t.pitch, t.addr = w, h, fmt, 1, (w + 127) & ~127, 0
+            n, cells = t.cells()
+            d = np.zeros(max(int(cells.max()) + n, t.pitch // 4 * (((h + 3) // 4 + 31) & ~31) * n), np.uint8)
+            d[cells[:, None] + np.arange(n)] = blocks.reshape(-1, 2)[:, ::-1].reshape(-1, n)
+            return d.tobytes()
+        at = put(tiled(w, h, blocks))
+        less = put(b''.join(pad(tiled(q.shape[1], q.shape[0], T.encode(T.blocks(np.rint(q).astype(np.uint8)), fmt)), 0x1000) for q in more)) if more else 0
+        tx.append(struct.pack('>10I', 0x30001, 0, 0xFFFF0000, 0xFFFF0000, 0x80000002 | (w + 127 & ~127) // 32 << 22,
+                              at | 0x40 | fmt, (h - 1) << 13 | (w - 1), swizzle, len(more) << 6, less | (0xA00 if more else 0x200)))
     for i, o in enumerate(objs):
         parts, recs, decls = [None] * len(o.meshes), [], []
         for b, (kind, size, ids) in enumerate(o.buffers()):
@@ -202,16 +212,17 @@ def model(objs, images):
                 env, smooth, glow = kind == 'mirror', kind == 'smooth', kind == 'glow'
                 # see-through: empty points are skipped, or they would hide what is drawn behind them later (Tengu's hair behind his fan)
                 sh = {'dark': 7, 'glow': 4, 'mirror': 0xC, 'smooth': 0x34, 'plain': 0x20}[kind]
-                layers = [(0, 3, 0xFFFFFFFF, 0)] if dark else [(0, 2, ms.texture, 1)] if glow else [(0, 1, ms.texture, 0), (1, 5, ms.mirror, 0)] if env else \
+                layers = [(0, 3, 0xFFFFFFFF, 0)] if dark else [(0, 2, ms.texture, 0 if ms.paint and ms.paint.endswith('+') else 1)] if glow else [(0, 1, ms.texture, 0), (1, 5, ms.mirror, 0)] if env else \
                     [(0, 1, ms.texture, 0), (1, 1, white, 6), (2, 6, white + 1, 0)] if smooth else [(0, 0, ms.texture, 0), (1, 1, 0xFFFFFFFF, 0)]
                 first = len(idx)
                 idx += new[ms.strips].tolist()
                 bump = struct.pack('>4f', 0, 1, 0, 0) if smooth else b''
+                look = ms.paint and ms.paint.rstrip('+')         # + at its end: the picture repeats
                 parts[m] = (struct.pack('>12I', m, 0, b, 0, first, len(ms.strips), len(layers), MESH + len(bump), 0x80, MESH if smooth else 0, 0, 0) +
-                            struct.pack('>4I16x', sh, 1, 0, 1 if env else 0xFFFFFFFF) + struct.pack('>4I', ms.see, *((1, 1) if glow else (6, 7)), 0) +
-                            struct.pack('>8I', *((1, 16) if ms.see and not glow else (0, 0)), not glow, 0, 0 if ms.both else 2, 0, 0, 0) +
-                            struct.pack('>16f', *([1] * 3 if dark else ms.ambient), 0, *([1] * 3 if dark or glow else [.5 * c for c in ms.colour]), 0,
-                                        *([1] * 3 if dark or glow else ms.shine), 0, 0 if dark or glow else ms.power, 0, 0, 0) + bump +
+                            struct.pack('>4I16x', sh, 1, 0, 1 if env else 0xFFFFFFFF) + struct.pack('>4I', look != 'solid' if look else ms.see, *((1, 1) if glow and not look else (6, 7)), 0) +
+                            struct.pack('>8I', *((1, 128) if look == 'cut' else (1, 16) if ms.see and not glow else (0, 0)), look != 'blend' if look else not glow, 0, 0 if ms.both else 2, 0, 0, 0) +
+                            struct.pack('>16f', *([1] * 3 if dark else ms.ambient), int(bool(look)), *([0] * 3 if look else [1] * 3 if dark or glow else [.5 * c for c in ms.colour]), 0,
+                                        *([0] * 3 if look else [1] * 3 if dark or glow else ms.shine), 0, 0 if dark or glow else ms.power, 0, 0, 0) + bump +
                             b''.join(struct.pack('>3I4xI16xf20xI', a, c, t, z, -1.5 if glow else -1.0 if env or smooth or not a and not dark else 0, moving(ms.film) if ms.film and not a and t != 0xFFFFFFFF else 0) for a, c, t, z in layers))
             at_vb = len(vb)
             for _ in range(3 if o.shapes else 1):       # the game writes the moving points of hands and faces into the copies
@@ -224,7 +235,7 @@ def model(objs, images):
                          struct.pack('>4I', at_vb, size, 0, 0))
         for m, ms in enumerate(o.meshes):
             used = np.unique([q for q in ms.strips if q != 0xFFFF])
-            recs.append(struct.pack('>8I', m, 1, 8 if ms.see else 2, 0, int(ms.see and ms.both), 0, 0, 0) + bounds(o.pos[used]))
+            recs.append(struct.pack('>8I', m, 1, 8 if ms.see else 2, 0, int(ms.see and ms.both and not ms.paint), 0, 0, 0) + bounds(o.pos[used]))
         decls = chunk(b'GeoDecl\0', decls)
         # an object: its table of meshes, the vertex layout, the meshes
         t = 4 * len(parts) + 15 & ~15
@@ -242,7 +253,7 @@ def model(objs, images):
         info.append(struct.pack('>8s6I', b'ObjInfo\0', 0xFF000100, 0x30, at + 0x50 * len(recs), len(recs), len(recs), 0) +
                     struct.pack('>8I', head, 0, 0, 0, 0x10001, i, 0, len(bones)) +
                     struct.pack('>8I', 1, 0, 0, (8 if any(m.see for m in o.meshes) else 0) | (2 if any(not m.see for m in o.meshes) else 0),
-                                int(any(m.see and m.both for m in o.meshes)), 0, 0, 0) +
+                                int(any(m.see and m.both and not m.paint for m in o.meshes)), 0, 0, 0) +
                     bounds(o.pos) + pad(struct.pack('>%dH' % len(bones), *bones)) + pad(struct.pack('>%dI' % len(offs), *offs)) + b''.join(recs))
     order = sorted(range(len(objs)), key=lambda i: (objs[i].parent is not None, i))
     node = {i: n for n, i in enumerate(order)}

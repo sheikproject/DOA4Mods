@@ -18,7 +18,7 @@ class Music:
     OWN = dict(zack='bgm_zac', tina='bgm_tin', jannlee='bgm_jan', ein='bgm_ein', hayabusa='bgm_ryu', kasumi='bgm_kas', genfu='bgm_gen', helena='bgm_hel',
                leon='bgm_leo', bass='bgm_bas', kokoro='bgm_hak', hayate='bgm_hyt', leifang='bgm_lei', ayane='bgm_aya', eliot='bgm_boy', lamariposa='bgm_lis',
                alpha152='bgm_alp', tengu='bgm_tng', spartan458='bgm_spa', bradwong='bgm_bra', christie='bgm_cri', hitomi='bgm_kor', bayman='bgm_bay',
-               main_menu='bgm_select', demo='bgm_eat', training='bgm_sparring')
+               main_menu='bgm_select', demo='bgm_eat', training='bgm_sparring', gallery='bgm_ups')
 
     def __init__(self, game=None, file=None):
         import doa4_music as dm     # numpy is loaded with the tab, not with the window

@@ -26,7 +26,7 @@ INI = 'doa4lr.ini'
 RECORD = 'doa4_mod_manager.json'   # in the mods folder: what was installed from where
 COSTUME_KEYS = set('char tpr cat model extra extra_tpr extra_cat hair alpha_look alpha_tint alpha_aura alpha_refract material'.split())
 STAGE_KEYS = set('stage picture tag variant story hel_event dat collision collision2 count grid fence water debris move '
-                 'name image card light lamp fog wind below fall break pieces snow steps ice ground select'.split())
+                 'name image card light lamp fog wind below fall break pieces snow steps ice ground select ring blast flip'.split())
 ALPHA_KEYS = ('alpha_tint', 'alpha_aura', 'alpha_refract', 'alpha_look')
 SPECIAL = ('options', 'bgm', 'song_names')
 HAIR_MAX, HAIR_TEXT = 16, 255   # heads of one costume, characters of its hair = line (doa4mods.c)

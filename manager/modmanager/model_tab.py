@@ -11,16 +11,24 @@ from PIL import Image
 
 import gamedata as G
 import modeledit as E
+import dirt
 import mods as M
 import shine
+import textures as T
 from tex_tab import BIG, BLUE, BOTTOM, DIM, GREEN, NAMED, PICTURES, RED, TOP, WHITE, YELLOW
 
 BOX = (800, TOP, 1240, BOTTOM)
 PAGES = (('PARTS', 'Change the color, specular, textures and animation of each part'),
          ('TEXTURES', 'Recolor, paint, import or export textures'),
-         ('EFFECTS', 'Add fire, lights or your own pictures that appear after a taunt'))
+         ('EFFECTS', 'Add fire, lights or your own pictures that appear after a taunt or during attacks'))
 KINDS = (('COLOR', 'Color in the light, color in the shade, and transparency'), ('SPECULAR', 'Color, brightness and sharpness of the specular'),
-         ('PICTURES', 'The textures of this part: color, UV light, specular, normal map and reflection'), ('ANIMATION', 'Slide the texture, or play several pictures'))
+         ('PICTURES', 'The textures of this part: color, UV light, specular, normal map and reflection'), ('ANIMATION', 'Slide the texture, or play several pictures'),
+         ('WET/DIRT', 'How wet and how dirty each part can get'))
+KIND_X = 808, 874, 964, 1049, 1143, 1237
+OWN = (('Dirt texture', 'A picture with transparency that goes over the color texture after falls. It replaces the normal dirt'),
+       ('Bruise texture', 'A picture with transparency that goes over the color texture after falls. It replaces the normal bruises'),
+       ('Wet specular', 'The specular texture this part has while it is wet. White shines and black does not'))
+VIEWS = 'Dry and clean', 'Wet', 'Dirty', 'Wet and dirty'
 SEES = (('solid', 'Solid'), ('cut', 'Cut-out'), ('soft', 'See-through'), ('add', 'Glow'))
 SLOTS = (('colour', 'Color', 'The main texture of this part'), ('light', 'UV light', 'A second texture that makes the color darker or brighter, also called a lightmap'),
          ('shine', 'Specular', 'Shows where this part shines. White shines and black does not'), ('normal', 'Normal map', 'Adds bumps and folds to the surface'),
@@ -50,6 +58,21 @@ def flames(n=64, count=4):
         heat = np.exp(-((x - .5 - sway) / np.maximum(wide, 1e-3)) ** 2) * (.75 + .25 * np.sin(26 * (x - .5) + 7 * y + t) * np.sin(11 * y - t))
         heat = heat * np.clip(y / .08, 0, 1) * np.clip((.97 - y) / .35, 0, 1) * np.clip(np.minimum(np.minimum(x, 1 - x), np.minimum(y, 1 - y)) / .06, 0, 1)
         out.append(np.dstack([np.clip(np.stack([heat ** 3 * .75, heat ** 1.7 * .8, heat ** .9], -1), 0, 1) * 255, np.full((n, n), 255)]).astype(np.uint8))
+    return out
+
+
+def petals(n=64, count=6):
+    """the pictures of a cherry blossom petal that tumbles"""
+    y, x = (np.mgrid[0:n, 0:n] + .5) / n * 2 - 1
+    out = []
+    for k in range(count):
+        t = 2 * np.pi * k / count
+        u, v = x * np.cos(t) + y * np.sin(t), y * np.cos(t) - x * np.sin(t)
+        u = u / (.55 + .45 * abs(np.cos(t)))                    # seen from the side it is narrower
+        wide = .5 * np.sqrt(np.clip(1 - ((v + .05) / .8) ** 2, 0, 1)) * (1.1 + .35 * v) ** 1.5
+        inside = np.clip((wide - abs(u)) / .08, 0, 1) * np.clip((abs(u) * 1.3 + .62 - v) / .08, 0, 1)      # a notch at the tip
+        light = inside * (.72 + .28 * np.clip(v, -1, 1))
+        out.append(np.dstack([np.clip(light * c, 0, 1) * 255 for c in (1.0, .5, .66)] + [np.full((n, n), 255)]).astype(np.uint8))
     return out
 
 
@@ -87,6 +110,8 @@ def read_pictures(paths, most=512, one=False):
 class ModelTab:
     def me_init(self):
         self.me_all, self.me_kind, self.me_fx, self.me_dir, self.me_n = {}, 0, 0, None, 0
+        self.me_sorted = None, ({}, (0, 0, 0), {})
+        self.me_view, self.me_felt, self.me_dusty = 0, {}, {}         # what the preview shows on the page WET / DIRT (VIEWS), the textures with dust now
         self.me_more, self.me_clip = (None, set()), {}       # the other chosen parts (Ctrl+click), what was copied
 
     # ------------------------------------------------------------ the model that is being changed
@@ -133,6 +158,9 @@ class ModelTab:
             if w['paths'][2 * p]:
                 w['models'][p] = E.Model(Path(w['paths'][2 * p]).read_bytes())
                 w['cats'][p] = Path(w['paths'][2 * p + 1]).read_bytes() if w['paths'][2 * p + 1] else None
+                w['models'][p].cat = w['cats'][p]
+                if w['models'][p].repair() + w['models'][p].repair_pattern():
+                    w['cats'][p] = w['models'][p].cat
         for op in w['ops']:
             self.me_apply(w, op)
 
@@ -141,6 +169,8 @@ class ModelTab:
         if op[0] == 'look':
             _, k, field, value = op
             w['looks'].setdefault(k, {q: v if q == 'power' else list(v) for q, v in w['base'][k].items()})[field] = value
+        elif op[0] == 'feel':
+            w['models'][op[1][0]].set_feel(*op[1][1:], *op[2])
         else:
             op[1](w)
 
@@ -178,13 +208,85 @@ class ModelTab:
         self.me_apply(w, op)
         self.dirty = True
 
+    def me_feel(self, k, which, wet, dust):
+        """how wet and dirty part k can get. Dragging a slider is one change"""
+        w, op = self.me_open(), ('feel', k, (wet, dust), which)
+        if w['ops'] and w['ops'][-1][::3] == op[::3] and w['ops'][-1][1] == k:
+            w['ops'][-1] = op
+        else:
+            w['ops'].append(op)
+        self.me_apply(w, op)
+        self.dirty = True
+
+    def me_feels(self):
+        """{part: (wet, dirt)} for the preview; {} when it shows a dry and clean fighter"""
+        if not (self.me_view and self.tab == self.SPEC and self.me_kind == 4 and self.model and not self.model.get('stage')):
+            return {}
+        w = self.me_on()
+        try:
+            looks = {k: w['models'][k[0]].look(*k[1:]) if w else self.me_first(k) for k, _ in self.model['mats']}
+        except (ValueError, OSError, E.struct.error, IndexError, KeyError):
+            return {}
+        return {k: (q['wet'], q['dirt'], q) for k, q in looks.items() if q['power'] > 0}
+
+    def me_wet_key(self):
+        return str([(k, q[0]) for k, q in self.me_felt.items()]) if self.me_view & 1 else ''
+
+    def me_wet(self, k, v):
+        q = self.me_felt.get(k) if self.me_view & 1 else None
+        return dirt.wet(v, q[0]) if q else v
+
+    def me_kinds(self):
+        """({(0 body / 1 head, texture): cloth, skin or face}: what falls leave on it, the skin color, {texture: the model's own [dirt, bruises,
+        wet specular]}). The rest stays clean"""
+        parts = [self.tx_part(p) for p in (0, 1)]
+        if self.me_sorted[0] != parts:
+            worn, seen, own = {}, {}, {}
+            for p, t in enumerate(parts):
+                path = self.me_shown()[2 * p + 1]
+                try:
+                    w = dirt.head_only(t, Path(path).read_bytes() if path else b'') if t else {}
+                    seen.update({(p, x): v for x, v in dirt.look_at(t.b[t.data:], [t.b[x.at:x.at + 0x28] for x in t.textures], w).items()} if t else {})
+                    worn.update({(p, x): v or p == 1 for x, v in w.items()})
+                    own.update({(p, x): v for x, v in dirt.own_list(t.b).items()} if t else {})
+                except (OSError, E.struct.error, IndexError):
+                    pass
+            sort, skin = dirt.sort_out(seen, worn)
+            sort.update({k: dirt.OWN for k, v in own.items() if k in seen and k not in sort and v[:2] != [None, None]})
+            self.me_sorted = parts, (sort, skin, own)
+        return self.me_sorted[1]
+
+    def me_dust(self):
+        """{(0 body / 1 head, texture): (how dirty, cloth / skin / face, its own dirt and bruises), or the number of the texture that is there
+        while it is wet} on the page WET / DIRT"""
+        out, (sort, _, own) = {}, self.me_kinds() if self.me_view and self.me_felt else ({}, 0, {})
+        for k, (wet, _, q) in (self.me_felt if self.me_view & 1 and own else {}).items():
+            t, s = own.get((k[0], q['worn']['colour']), (None,) * 3)[2], q['worn'].get('shine')
+            if wet and t is not None and s is not None:
+                out[k[0], s] = t
+        for k, (_, d, q) in (self.me_felt if self.me_view & 2 else {}).items():
+            t = q['worn']['colour']
+            if d and (k[0], t) in sort and q['see'] != 'add' and not q['pictures']:
+                out[k[0], t] = max(d, out.get((k[0], t), (0,))[0]), sort[k[0], t], tuple(own.get((k[0], t), (None,) * 3)[:2])
+        return out
+
+    def me_dust_tick(self):
+        """the textures whose dust changed go to the preview again"""
+        self.me_felt = self.me_feels()
+        now = self.me_dust()
+        if now != self.me_dusty:
+            for k in set(now) | set(self.me_dusty):
+                if now.get(k) != self.me_dusty.get(k):
+                    self.tx_send[k] = None
+            self.me_dusty = now
+
     def me_undo(self):
         w = self.me_on()
         if not w or not w['ops']:
             return self.say('There is nothing to undo', DIM)
         op = w['ops'].pop()
         self.me_fill(w)
-        if op[0] != 'look':
+        if op[0] == 'do':
             self.me_show(w)
         self.dirty = True
 
@@ -238,7 +340,7 @@ class ModelTab:
                     raise ValueError('its .cat file is missing, so the specular cannot be saved')
                 cat = E.save_looks(model, cat, mine, w['char'], {k for q, c in w['cats'].items() if q != p and c for k, _ in E.look_records(c)})
             pair = model.write(), cat
-            if mine or any(op[0] == 'do' for op in w['ops']):
+            if mine or any(op[0] != 'look' for op in w['ops']):
                 out[p] = pair
         self.me_fill(w)
         return out
@@ -314,6 +416,26 @@ class ModelTab:
             for slot, label, _ in SLOTS:
                 t = q['worn'][slot]
                 rows.append((label, ('none' if slot in can else 'not on this part') if t is None else '%s %d' % ('head' if k[0] else 'body', t), None, None, None, lambda s=slot: self.me_choose(k, s)))
+        elif self.me_kind == 4:
+            if not q['power'] > 0:
+                return rows
+            for i, label in enumerate(('Wet', 'Dirt')):
+                now = q[label.lower()]
+
+                def put(v, i=i):
+                    v = max(0, min(10, int(v)))
+                    self.me_view = self.me_view if self.me_view & i + 1 else i + 1
+                    self.me_feel(k, i, *(v if j == i else q[f] for j, f in enumerate(('wet', 'dirt'))))
+                rows.append((label, '%d%%' % (now * 10), now / 10, lambda d, f=put, v=now: f(v + (1 if d > 0 else -1)), lambda x, f=put: f(round(x * 10)), None))
+
+            own = self.me_kinds()[2].get((k[0], q['worn']['colour']), (None,) * 3)
+            for i, (label, _) in enumerate(OWN):
+                rows.append((label, 'none' if own[i] is None else '%s %d' % ('head' if k[0] else 'body', own[i]), None, None, None, lambda i=i: self.me_choose_own(k, i)))
+
+            def view(d):
+                self.me_view, self.dirty = (self.me_view + (1 if d > 0 else -1)) % 4, True
+            rows.append(('Preview', VIEWS[self.me_view], None, view, None, None))
+            rows.append(('Apply to all parts', None, None, None, None, lambda: self.me_feel_all(q)))
         else:
             for i, label in enumerate(('Slide left / right', 'Slide up / down')):
                 now = round(q['scroll'][i] * 256)
@@ -338,6 +460,15 @@ class ModelTab:
             if len(same) > 1:
                 rows.append(('Apply to all %d matching parts' % len(same), None, None, None, None, lambda: self.me_spread(k, q, same)))
         return rows
+
+    def me_feel_all(self, q):
+        parts = [p for p, _ in self.model['mats']]
+
+        def fn(w):
+            for p in parts:
+                self.me_apply(w, ('feel', p, (q['wet'], q['dirt'])))
+        if self.me_do(fn):
+            self.say('%d parts changed' % len(parts))
 
     def me_same(self, k):
         mats = self.model['mats']
@@ -379,17 +510,58 @@ class ModelTab:
             for p in self.me_ask('Choose a picture')[:1]:
                 def fn(w):
                     m = w['models'][k[0]]
-                    wear(w, m.add_pictures([p if slot != 'normal' else normal_map(p)],
+                    wear(w, m.add_pictures([normal_map(p) if slot == 'normal' else E.specular(p) if slot == 'shine' else p],
                                            True if slot in ('normal', 'reflection') else None))
-                self.me_do(fn)
+                if self.me_do(fn):
+                    hint()
+
+        def hint():
+            if slot == 'shine':
+                self.say('Specular only shows where light hits this part. Turn the fighter to see it, or raise the numbers on the SPECULAR page', GREEN, 10)
         t, now = self.tx_part(k[0]), self.me_part()[1]['worn'][slot]
         if slot not in self.me_can(k):
             return self.say('This part can only have a color texture', YELLOW, 9)
         items = [('Import...', new, 'new')] + ([('None', lambda: self.me_do(lambda w: wear(w, None)), 'none')] if slot != 'colour' else [])
         for i, x in enumerate(t.textures if t else ()):
-            if (x.role == 'Normal') == (slot == 'normal') and (slot != 'reflection' or x.role in ('Reflection', 'Not used')):
+            if not x.removed and (x.role == 'Normal') == (slot == 'normal') and (slot != 'reflection' or x.role in ('Reflection', 'Not used')):
                 items.append(('%d  (%d x %d)' % (i, x.w, x.h), lambda i=i: self.me_do(lambda w: wear(w, i)), (k[0], i)))
         self.modal = dict(kind='pics', title=label.upper(), lines=[what + '. Choose a texture of this model, or import a new one.'], items=items,
+                          now=(k[0], now) if now is not None else 'none', sel=next((j for j, x in enumerate(items) if x[2] == (k[0], now)), 0))
+        self.scroll['modal'] = 0
+        self.scroll.pop(('modal', 'sel'), None)
+        self.dirty = True
+
+    def me_choose_own(self, k, i):
+        """the dirt, the bruises or the wet specular of the color texture of part k"""
+        t, c = self.tx_part(k[0]), self.me_part()[1]['worn']['colour']
+        if t is None or c is None or c >= len(t.textures):
+            return self.say('This part has no color texture', YELLOW, 9)
+        now, size = self.me_kinds()[2].get((k[0], c), (None,) * 3)[i], (t.textures[c].w, t.textures[c].h)
+
+        def use(picture=None, number=None):
+            if picture is not None and i < 2:
+                picture = np.asarray(Image.fromarray(picture).resize(size, Image.LANCZOS)).copy() if picture.shape[1::-1] != size else picture
+                if (picture[..., 3] == 255).all():
+                    return self.say('This picture has no transparency, so it would cover the whole texture. Save it as a .png with a transparent background', RED, 10)
+
+            def fn(w):
+                m = w['models'][k[0]]
+                m.cat = w['cats'][k[0]]
+                m.set_own(*k[1:], i, number if picture is None else m.add_pictures([picture if i < 2 else E.specular(picture)], True))
+                w['cats'][k[0]] = m.cat
+            self.me_view |= 1 if i == 2 else 2
+            self.me_do(fn)
+
+        def new():
+            for p in self.me_ask('Choose a picture')[:1]:
+                use(p)
+
+        def pick(n):
+            x = t.textures[n]
+            use(None, n) if i == 2 or (x.w, x.h) == size and x.format == T.DXT5 else use(t.decode(n))
+        items = [('Import...', new, 'new'), ('None', use, 'none')]
+        items += [('%d  (%d x %d)' % (n, x.w, x.h), lambda n=n: pick(n), (k[0], n)) for n, x in enumerate(t.textures) if x.role != 'Normal' and not x.removed]
+        self.modal = dict(kind='pics', title=OWN[i][0].upper(), lines=[OWN[i][1] + '. All parts with the same color texture get it.'], items=items,
                           now=(k[0], now) if now is not None else 'none', sel=next((j for j, x in enumerate(items) if x[2] == (k[0], now)), 0))
         self.scroll['modal'] = 0
         self.scroll.pop(('modal', 'sel'), None)
@@ -564,6 +736,7 @@ class ModelTab:
         def slider(label, now, lo, hi, st, put, text):
             f = lambda v: put(round(max(lo, min(hi, v)), 4))
             rows.append((label, text % now, max(0, min(1, (now - lo) / (hi - lo))), lambda d: f(next_step(now, d, st)), lambda x: f(round((lo + x * (hi - lo)) / st) * st), None))
+        rows.append(('Appears', 'During attacks' if e['when'] else 'After a taunt', None, lambda d: self.me_fx_put(i, when=1 - e['when']), None, None))
         for label, a in SPOTS:
             slider(label + ' (cm)', e['place'][a] * 100, -60, 60, 1, lambda v, a=a: self.me_fx_put(i, place=[v / 100 if j == a else x for j, x in enumerate(e['place'])]), '%.0f')
         for key, label, lo, hi, st in NUMBERS[:1] if e['kind'] == 'light' else NUMBERS:
@@ -602,10 +775,10 @@ class ModelTab:
             c = colorchooser.askcolor('#f20059', title='The color of the light')[0]
             if c:
                 add([ball(c)], .15, dict(E.LIGHT, place=[0.0, .35, 0.0]))
-        self.modal = dict(kind='menu', title='NEW EFFECT', sel=0, lines=['A taunt turns the effect on or off, and a hit turns it off. Black areas of a picture are invisible.'],
+        self.modal = dict(kind='menu', title='NEW EFFECT', sel=0, lines=['A taunt turns the effect on or off, and a hit turns it off. You can also make it appear during attacks. Black areas of a picture are invisible.'],
                           items=[('My pictures as particles...', lambda: own(dict(E.FIRE, bone=0, place=[0.0, .1, .12]), .13)),
                                  ('My picture as a light with a trail...', lambda: own(dict(E.LIGHT, place=[0.0, .35, 0.0]), .15)),
-                                 ('Blue fire', lambda: add(flames(), .13, dict(E.FIRE, place=[0.0, .05, .1]))), ('Colored light...', light)])
+                                 ('Blue fire', lambda: add(flames(), .13, dict(E.FIRE, place=[0.0, .05, .1]))), ('Cherry blossoms', lambda: add(petals(), .06, E.PETALS)), ('Colored light...', light)])
         self.dirty = True
 
     # ------------------------------------------------------------ drawing
@@ -680,11 +853,11 @@ class ModelTab:
         s = self.skin
         self.me_top(im)
         for i, (label, tip) in enumerate(KINDS):
-            self.btn(im, (808 + 107 * i, TOP + 41, 911 + 107 * i, TOP + 66), label, lambda i=i: self.me_set_kind(i), tip, on=i == self.me_kind, size=14)
+            self.btn(im, (KIND_X[i], TOP + 41, KIND_X[i + 1] - 2, TOP + 66), label, lambda i=i: self.me_set_kind(i), tip, on=i == self.me_kind, size=13)
         rows = self.me_rows()
         if not rows:
             return s.text(im, 814, TOP + 80, 'This model could not be read' if self.model else 'Loading the model...', 18, DIM)
-        y = self.me_frame(im, rows, TOP + 72, 27 if len(rows) < 9 else 24) + 4
+        y = self.me_frame(im, rows, TOP + 72, 27 if len(rows) < 8 else 24) + 4
         k, q = self.me_part()
         where = self.model.get('hidden', {}).get(k[:2])
         if where:
@@ -715,6 +888,11 @@ class ModelTab:
                 for line in s.wrap('This part can only have a color texture.', 16, 410, 4):
                     s.text(im, 814, y, line, 16, DIM)
                     y += 20
+        elif self.me_kind == 4:
+            for line in s.wrap('With 0% this part always stays dry or clean.' if q['power'] > 0 else
+                               'This part has no specular, so it never gets wet or dirty.', 16, 410, 4):
+                s.text(im, 814, y, line, 16, DIM)
+                y += 20
         end = self.me_buttons(im) - 6
         # every part as a small square: changed ones yellow; click = choose
         base, w = self.model['mats'], self.me_on()
@@ -769,7 +947,7 @@ class ModelTab:
             return s.text(im, 814, TOP + 60, 'This model could not be read', 18, DIM)
         y = self.me_frame(im, rows, TOP + 42, min(27, (BOTTOM - 40 - TOP - 42) // len(rows)))
         if len(rows) == 1:
-            for line in s.wrap('This costume has no taunt effects. Add blue fire, a light or your own pictures. They appear after a taunt, and the game needs doa4mods to show them.', 17, 408, 6):
+            for line in s.wrap('This costume has no taunt effects. Add blue fire, a light or your own pictures. They appear after a taunt or during attacks, and the game needs doa4mods to show them.', 17, 408, 6):
                 s.text(im, 814, y + 10, line, 17, DIM)
                 y += 23
         self.me_buttons(im)

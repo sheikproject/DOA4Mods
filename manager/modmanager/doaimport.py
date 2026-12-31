@@ -408,9 +408,8 @@ class Cat:
                     q += 4
                 q += 4
             out.append((part, a, b, share))
-        if any(a in (26, 27, 30, 31) for _, a, *_ in out):      # Tengu: 26 - 28 and 29 - 31 are his wings
-            return out
-        return [(part, SAME.get(a, a), SAME.get(b, b), share) for part, a, b, share in out]
+        same = {24: 4, 25: 10} if any(a in (26, 27, 30, 31) for _, a, *_ in out) else SAME      # Tengu: 26 - 28 and 29 - 31 are his wings
+        return [(part, same.get(a, a), same.get(b, b), share) for part, a, b, share in out]
 
     def shapes(self):
         """[(part, mirrored, vertices, vertices of the normals or None, [(positions, normals or None)])]"""
@@ -1142,6 +1141,8 @@ class Cat3(Cat):
 
 class Swing3(Swing):
     """the swing records of DOA3 are those of DOA2 Ultimate with DOA3's axes"""
+    still = None
+
     def points(self, at, n, bone, size=4):
         v = np.frombuffer(self.d, '<f4', n * size, self.b + at).reshape(n, size).astype('>f4')
         own = v[:, 0] != 999
@@ -1180,9 +1181,11 @@ class Swing3(Swing):
             if bone == 2 and kind[0] == 3 and np.allclose(np.frombuffer(size, '>f4')[:4], (0, .059, .023, .175), atol=6e-4):
                 # Kasumi's hips push her back flap away from her; DOA2 Ultimate gave the same flap flatter ones
                 kind, size = b'\4' + kind[1:], struct.pack('>6f', 0, .045, -.028, .165, .16, .104)
+            if kind[0] == 5 and self.still is not None:
+                size = struct.pack('>2f', self.still, self.still) + size[8:]
             out += bytes((TWIN.get(bone, bone),)) + kind + size
             o += 0x1C
-        return self.put(('shapes', at), out + b'\0\xff\0\0')
+        return self.put(('shapes', at, self.still), out + b'\0\xff\0\0')
 
     def limb(self, at, bone):
         axis, x, y, angle, low, high = struct.unpack_from('<I2fI2f', self.d, self.b + at)
@@ -1237,6 +1240,9 @@ class Swing3(Swing):
             if not d[r + 3]:
                 return None
             bone, out = d[r + 1], None
+            # a loose sleeve on the forearm: DOA4 turns a link around the x axis of its joint. In DOA3 that one goes across the arm, here
+            # along it, and a small step to the side rolled the sleeve of Kasumi through her arm. It only moves up and down now
+            self.still = struct.unpack_from('<f', d, r + 0x14)[0] if bone in (4, 10) and d[r] == 1 else None
             if bone in TURN:
                 rest = self.hang(r, bone)
                 q = along(TURN[bone] @ rest).T @ TURN[bone] @ along(rest)
@@ -1651,6 +1657,8 @@ def convert(xpr, cat, prefix='', char=0, note=None, only=None):
     for (a, b), ks in pairs.items():
         o = piece('%s-%s' % (names[a], names[b]), names[a], at[a], at[a], [(k, lambda p, w=w: fit.between(a, b, w, p)) for k, w in ks], (0x91, a),
               bones=(names[a], names[b]), shares=[np.stack([w, 1 - w], 1) for _, w in ks])
+        # Tengu's skin shines so much that the other light of his hands would end in a line at the wrist; his bracelets hide it here
+        o.like_hand = a in (5, 11) and type(c) is Cat and bool(Swing.wings(c))
         meet(o.pos, o.share, [q.pos + at[e] - at[a] for e in (a, b) for q in objs if q.name == names[e]])
     wings = Swing.wings(c)
     if wings and all(map(full, wings)):

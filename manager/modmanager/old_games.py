@@ -1,9 +1,12 @@
-"""The Import window: costumes of DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core for DOA4, shown on the model viewer before they are added."""
+"""The Import window: costumes of DOA1 Ultimate, DOA2 Ultimate, DOA3 and DOA2 Hard*Core for DOA4, shown on the model viewer before they are added,
+and the stages of DOA1 Ultimate."""
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog
+
+from PIL import Image
 
 import gamedata as G
 import mods as M
@@ -11,7 +14,7 @@ import olddisc
 import shine
 from convert import Converter
 
-MOST, PAIRS = 96, 128           # costumes and hairstyles of one fighter (doa4mods.c: MAX_COSTUMES, MAX_COSTUME_MAP)
+MOST, PAIRS = 250, 250          # costumes and hairstyles of one fighter (doa4mods.c: MAX_COSTUMES, MAX_COSTUME_MAP)
 WHITE, YELLOW, GREEN, RED = (240, 244, 244), (255, 214, 90), (124, 252, 124), (255, 112, 112)
 
 
@@ -34,8 +37,8 @@ class OldGames:
         if len(have) > 1:
             items.append(('All of them', lambda: self.old_open(list(dict.fromkeys(have.values())), list(have))))
         other = 'Another disc' if have else 'Disc'
-        self.modal = dict(kind='menu', title='IMPORT COSTUMES', sel=0, lines=[
-            'Add costumes and story characters from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core (PlayStation 2, Japan).',
+        self.modal = dict(kind='menu', title='IMPORT', sel=0, lines=[
+            'Add costumes and story characters from DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core (PlayStation 2, Japan). DOA1 Ultimate also has its stages.',
             'Which game?' if have else 'Where do you have that game? Set the game folders once, and you are not asked again.'],
             items=items + [(other + ' image (.iso)...', self.old_iso), ('Another game folder...' if have else 'Game folder...', self.old_folder),
                            ('Single files (.xpr and .cat, .afs, .psp, rom_00.bin)...', self.old_files), ('Set the game folders...', self.old_places_menu)])
@@ -103,7 +106,15 @@ class OldGames:
         self.old_open(filedialog.askopenfilenames(title='Choose the costume files', initialdir=self.conf.get('old') or None,
                                                   filetypes=[('Costumes', '*.xpr *.cat *.afs *.psp rom_00.bin'), ('All', '*.*')]))
 
-    def old_open(self, paths, games=()):
+    def old_stages(self):
+        """from the Stages tab: straight to the list when the game's folder is known"""
+        have = self.old_places().get(olddisc.DOA1)
+        if have:
+            self.old_open([have], [olddisc.DOA1], True)
+        else:
+            self.old_menu()
+
+    def old_open(self, paths, games=(), rings_first=False):
         paths = [p for p in paths or () if p]
         if not paths:
             return
@@ -113,14 +124,16 @@ class OldGames:
         def done(found, e):
             if e:
                 return self.say(str(e) if isinstance(e, ValueError) else 'The files could not be read: %s' % e, RED, 10)
-            found = [c for c in found if not games or c.game in games]
-            if not found:
+            found, rings = [c for c in found[0] if not games or c.game in games], found[1]
+            if not found and not rings:
                 return self.say('There are no costumes of %s any more in the folder you set' % ' and '.join(games), RED, 10)
             self.toast = None
             self.old_end()
-            self.old = dict(costumes=found, on=[], made={}, asked=set(), hair=0, helpers=Converter(paths), lock=threading.Lock(), locks={})
+            self.old = dict(costumes=found, stages=rings, on=[], made={}, asked=set(), hair=0, helpers=Converter(paths), lock=threading.Lock(), locks={})
+            if rings and rings_first:
+                return self.old_rings()
             self.old_fighters()
-        self.later(lambda: olddisc.costumes(paths), done)
+        self.later(lambda: (olddisc.costumes(paths), olddisc.stages(paths) if not games or olddisc.DOA1 in games else []), done)
 
     def old_groups(self):
         out = {}
@@ -137,20 +150,48 @@ class OldGames:
     def old_fighters(self, at=None):
         """whose costumes"""
         groups = self.old_groups()
-        if len(self.old['costumes']) == 1:
+        rings = self.old['stages']
+        if len(self.old['costumes']) == 1 and not rings:
             return self.old_list(next(iter(groups)))
         games = {g for g, _ in groups}
         items = [('%s%s   (%d)' % ('Unknown fighter' if c is None else name(c), '   ' + g if len(games) > 1 else '', len(v)),
                   lambda k=(g, c): self.old_list(k)) for (g, c), v in groups.items()]
         n = len(self.old['on'])
         if n:
-            items.append(('Import the %d costume%s you chose' % (n, 's' * (n > 1)), self.old_import))
+            items.append(('Import the %d %s you chose' % (n, self.old_what(self.old['on'])), self.old_import))
         if len(self.old['costumes']) > 1:
             items.insert(0, ('Import all costumes...', lambda: self.old_all(at)))
         items.insert(1, ('Back to the list of games', self.old_again))
-        self.modal = dict(kind='menu', title='IMPORT COSTUMES', items=items, back=self.old_again, sel=list(groups).index(at) + 2 if at in groups else 0,
-                          lines=['Found %d costumes. Import all of them, or choose a fighter to select them one by one.' % len(self.old['costumes'])])
+        if rings:
+            items.insert(2, ('Stages of DOA1 Ultimate   (%d)' % len(rings), self.old_rings))
+        self.modal = dict(kind='menu', title='IMPORT', items=items, back=self.old_again,
+                          sel=2 if at == 'stages' else list(groups).index(at) + 2 + bool(rings) if at in groups else 0,
+                          lines=['Found %d costumes%s. Import all costumes, or choose a fighter%s to select them one by one.' % (
+                              len(self.old['costumes']), ' and %d stages' % len(rings) if rings else '', ' or the stages' if rings else '')])
         self.dirty = True
+
+    @staticmethod
+    def old_what(keys):
+        """what these are called"""
+        n = sum(k[0] == 'stage' for k in keys)
+        return ('stage' if n == len(keys) else 'costume' if not n else 'costumes and stages') + 's' * (len(keys) > 1 and n in (0, len(keys)))
+
+    def old_rings(self):
+        """the stages, with a picture beside the list"""
+        self.modal = dict(kind='old', title='STAGES', group='stages', stages=True, costumes=self.old['stages'], items=[], sel=0, lines=[
+            'DOA1 Ultimate. Every stage is a new one: it does not replace a stage of DOA4. The floor outside the safe square explodes, and a fighter who falls from the ring loses the round.',
+            'DOA4 has room for %d new stages.' % M.NEW_MAX])
+        self.scroll['modal'] = 0
+        self.old_rows()
+
+    def old_picture(self, im, box, path):
+        if self.old.get('picture', ('',))[0] != path:
+            with Image.open(path) as p:
+                self.old['picture'] = path, p.convert('RGB')
+        p, w = self.old['picture'][1], box[2] - box[0] - 4
+        p = p.resize((w, w * p.height // p.width))
+        h = min(p.height, box[3] - box[1] - 4)
+        im.paste(p.crop((0, (p.height - h) // 2, w, (p.height + h) // 2)), (box[0] + 2, (box[1] + box[3] - h) // 2))
 
     def old_room(self, costumes):
         """-> (the ones that fit, the ones that do not): DOA4 can show MOST costumes and hairstyles of one fighter"""
@@ -229,7 +270,8 @@ class OldGames:
             else:
                 old['on'].append(c.key)
             self.old_rows()
-        n, mine = len(old['on']), [c.key for c in m['costumes']]
+        n, mine, kind = len(old['on']), [c.key for c in m['costumes']], self.old_what(old['on']) if old['on'] else ''
+        have = {Path((s.get('tpr') or '').lower()).stem for s in self.lib.stages()} if m.get('stages') else ()
 
         def every():
             keep = [k for k in old['on'] if k not in mine]
@@ -257,12 +299,12 @@ class OldGames:
         c = m['costumes'][m['sel']] if m['sel'] < len(m['costumes']) else m.get('shown')
         got = old['made'].get(c.key) if c else None
         styles = len(got) - 1 if isinstance(got, list) and got[1:] else len(c.others) + 1 if c else 1
-        m['items'] = [(c.title + ('   (%d hairstyles)' % (len(c.others) + 1) if c.others else '') + ('   (does not work)' if isinstance(old['made'].get(c.key), str) else ''), lambda c=c: flip(c)) for c in m['costumes']]
+        m['items'] = [(c.title + ('   (%d hairstyles)' % (len(c.others) + 1) if c.others else '') + ('   (in your list already)' if m.get('stages') and 'stage_' + c.stem in have else '') + ('   (does not work)' if isinstance(old['made'].get(c.key), str) else ''), lambda c=c: flip(c)) for c in m['costumes']]
         if any(c.others for c in m['costumes']):
             m['items'].append(('Show the next hairstyle (%d of %d)' % (old['hair'] % styles + 1, styles), next_hair))
-        if c and c.npc:
+        if c and not m.get('stages') and c.npc:
             m['items'].append(('Worn by: %s   (change)' % G.CHARS[c.char][0], lambda: wearer(c)))
-        m['items'] += [('Select all', every), ('Import %d costume%s' % (n, 's' * (n != 1)) if n else 'Import', self.old_import),
+        m['items'] += [('Select all', every), ('Import %d %s' % (n, kind) if n else 'Import', self.old_import),
                        ('Back', self.old_back)]
         if m['sel'] < len(m['costumes']):
             m['shown'] = m['costumes'][m['sel']]
@@ -272,7 +314,7 @@ class OldGames:
     def old_back(self):
         group = self.modal['group']
         self.modal, self.dirty = None, True
-        if len(self.old['costumes']) > 1:
+        if len(self.old['costumes']) > 1 or self.old['stages']:
             self.old_fighters(group)
 
     def old_convert(self, c, still=lambda: True):
@@ -349,7 +391,7 @@ class OldGames:
         """what the viewer shows while the list is open"""
         c = self.modal.get('shown')
         got = self.old['made'].get(c.key) if c else None
-        if not isinstance(got, list):
+        if not isinstance(got, list) or self.modal.get('stages'):
             self.model = None
             return
         head = got[1:] and got[1 + self.old['hair'] % (len(got) - 1)]
@@ -361,11 +403,11 @@ class OldGames:
 
     def old_import(self):
         old = self.old
-        todo = [c for c in old['costumes'] if c.key in old['on']]
+        todo = [c for c in old['costumes'] + old['stages'] if c.key in old['on']]
         if not todo:
-            return self.say('Select a costume first', YELLOW)
-        n = len(todo)
-        m = self.modal = dict(kind='menu', title='IMPORT', lines=['Importing %d costume%s...' % (n, 's' * (n > 1))], items=[], sel=0, must=True)
+            return self.say('Select a %s first' % ('stage' if self.modal and self.modal.get('stages') else 'costume'), YELLOW)
+        n, what, off = len(todo), self.old_what(old['on']), []
+        m = self.modal = dict(kind='menu', title='IMPORT', lines=['Importing %d %s...' % (n, what)], items=[], sel=0, must=True)
         self.dirty = True
 
         def stop():
@@ -383,10 +425,16 @@ class OldGames:
                         continue
                     if isinstance(r, str):
                         bad.append((c, r))
+                    elif c.key[0] == 'stage':
+                        names = M.install(self.lib, {p.name: p.read_bytes() for p in Path(r[0][2]).iterdir()}, '')[0]
+                        made += names
+                        if len([s for s in self.lib.stages() if self.lib.is_own_stage(s) and not s.off]) > M.NEW_MAX:
+                            self.lib.edit(lambda ini: [ini.enable(x, False) for x in names])
+                            off.append(c.title)
                     else:
                         made.append(M.add_costume(self.lib, c.char, [(k, a.read_bytes(), b.read_bytes()) for k, a, b in r]))
                     if n > 1 and not old.get('stop'):
-                        m['lines'] = ['Importing %d costumes... %d of them done' % (n, i + 1)]
+                        m['lines'] = ['Importing %d %s... %d of them done' % (n, what, i + 1)]
                         self.results.put((lambda *_: None, (None, None)))       # draw it
             return made, bad
 
@@ -399,8 +447,10 @@ class OldGames:
             names, bad = r
             if names:
                 self.show_added(names)
-                text = '%d costume%s added%s' % (len(names), 's' * (len(names) > 1), ': ' + ', '.join(names) if len(names) < 5 else '')
-                self.say(text + ('. These did not work: ' + ', '.join(c.title for c, _ in bad) if bad else ''), YELLOW if bad else GREEN, 10)
+                text = '%d %s added%s' % (len(names), what if len(names) == n else 'of the %d %s' % (n, what), ': ' + ', '.join(names) if len(names) < 5 else '')
+                if off:
+                    text += '. DOA4 has room for %d new stages, so these are turned off: %s' % (M.NEW_MAX, ', '.join(off))
+                self.say(text + ('. These did not work: ' + ', '.join(c.title for c, _ in bad) if bad else ''), YELLOW if bad or off else GREEN, 10)
             elif old.get('stop'):
                 self.say('Nothing was imported', YELLOW)
             elif bad:

@@ -74,17 +74,23 @@ def main():
             by = {c.key: c for c in have.values()}
             for c in have.values():
                 by.update({o.key: o for o in c.others})
+            by.update({s.key: s for s in olddisc.stages(x)})
             continue
         try:
             c = by[tuple(x['key'])]
-            c.char, c.others = x['char'], [by[c.game, n] for n in x['others']]
+            if x['key'][0] == 'stage':
+                r = dict(files=[(c.stem, *map(str, c.write(x['folder'])))], others=None)
+                x['done'] = True
+            else:
+                c.char, c.others = x['char'], [by[c.game, n] for n in x['others']]
             files = []
-            for i, (stem, tpr, cat) in enumerate(c.files()):        # two costumes can have a hairstyle with the same name
+            for i, (stem, tpr, cat) in enumerate([] if 'done' in x else c.files()):        # two costumes can have a hairstyle with the same name
                 a, b = (Path(x['folder']) / ('%s_%d%s' % (c.stem, i, e)) for e in ('.tpr', '.cat'))
                 a.write_bytes(tpr)
                 b.write_bytes(cat)
                 files.append((stem, str(a), str(b)))
-            r = dict(files=files, others=[o.name for o in c.others])
+            if 'done' not in x:
+                r = dict(files=files, others=[o.name for o in c.others])
         except Exception as e:          # shown in the list
             r = dict(error=str(e) or type(e).__name__)
         sys.stdout.buffer.write(json.dumps(r).encode() + b'\n')

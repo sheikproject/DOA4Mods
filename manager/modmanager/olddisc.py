@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import doa1
+import doa1_stage
 import doa2hc
 import doaimport as D
 import gamedata as G
@@ -128,7 +129,7 @@ def folder_files(folder):
         if len(Path(top).relative_to(folder).parts) >= 4:
             dirs.clear()
         for n in names:
-            if Path(n).suffix.lower() in ('.afs', '.xbe', '.xpr', '.cat') + HARD + IMAGES or n.lower() in ROM:
+            if Path(n).suffix.lower() in ('.afs', '.xbe', '.xpr', '.cat') + HARD + IMAGES or n.lower() in ROM or n.lower()[:-4] in doa1_stage.STAGES:
                 p = Path(top) / n
                 out[p.relative_to(folder).as_posix().lower()] = Span(p)
     return out
@@ -209,6 +210,14 @@ def first_game(files, paths):
     mine = {Path(k).stem: s for k, s in files.items() if re.fullmatch(r'[a-z]{3}\d\d\.xpr', Path(k).name) and Path(k).stem[:3] in doa1.WHO and k[:-4] + '.cat' not in files}
     if not mine:
         return {}
+    for s in programs(files, paths):
+        if doa1.is_program(s):
+            program = doa1.Program(s.read())
+            return {n: (x, Skeleton(program, n)) for n, x in mine.items() if program.pack(n)}
+    return {}
+
+
+def programs(files, paths):
     programs = [s for k, s in files.items() if k.endswith('.xbe')]
     for p in map(Path, paths):              # only the folder with the models was chosen: the program is above it
         if p.suffix.lower() not in IMAGES:
@@ -217,11 +226,26 @@ def first_game(files, paths):
                     programs += [Span(q) for q in up.iterdir() if q.suffix.lower() == '.xbe']
                 except OSError:
                     pass
-    for s in programs:
-        if doa1.is_program(s):
-            program = doa1.Program(s.read())
-            return {n: (x, Skeleton(program, n)) for n, x in mine.items() if program.pack(n)}
-    return {}
+    return programs
+
+
+def stages(paths):
+    """[Found] the stages of DOA1 Ultimate in folders and .isos"""
+    for p in map(Path, paths):
+        files = {}
+        if p.is_dir():
+            files = folder_files(p)
+            if not any(k.endswith('.xpr') for k in files):          # a folder with the .iso in it
+                for k, s in list(files.items()):
+                    if k.endswith(IMAGES[0]):
+                        files.update(disc(s.path) if not disc2(s.path) else {})
+        elif p.suffix.lower() in IMAGES and not disc2(p):
+            files = disc(p)
+        if any(Path(k).stem in doa1_stage.STAGES for k in files):
+            found = doa1_stage.stages(files, programs(files, [p]))
+            if found:
+                return found
+    return []
 
 
 class Costume:

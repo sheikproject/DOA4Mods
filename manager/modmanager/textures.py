@@ -38,17 +38,23 @@ class Texture:
         self.w, self.h = (w[6] & 0x1FFF) + 1, ((w[6] >> 13) & 0x1FFF) + 1
         self.swizzle = w[7] >> 1 & 0xFFF
         self.uses = []      # [(object, mesh, role)]
+        self.extra = None   # what else needs it: 'Dirt', 'Bruises', 'Wet specular', 'Animation'
         self.drawn = set()  # how its meshes draw its alpha: 'solid', 'see', 'cut'
 
     @property
     def role(self):
         rs = list(dict.fromkeys(u[2] for u in self.uses))
-        return 'Normal' if 'Normal' in rs or self.swizzle == NORMAL_SWIZZLE >> 1 & 0xFFF else rs[0] if rs else 'Not used'
+        return 'Normal' if 'Normal' in rs or self.swizzle == NORMAL_SWIZZLE >> 1 & 0xFFF else rs[0] if rs else self.extra or 'Not used'
+
+    @property
+    def removed(self):
+        """it was removed: its number stays, so that the others keep theirs, and only a tiny empty picture is left"""
+        return self.w == self.h == 4 and not self.uses and not self.extra
 
     @property
     def see_through(self):
         """its alpha is transparency on the model (elsewhere it is the strength of a shine, or not looked at)"""
-        return self.role in ('Colour', 'Not used') and self.drawn != {'solid'}
+        return self.role in ('Colour', 'Not used', 'Dirt', 'Bruises', 'Animation') and self.drawn != {'solid'}
 
     @property
     def can_edit(self):
@@ -94,6 +100,14 @@ class Tpr:
                             if k == 0:
                                 self.textures[t].drawn.add('solid' if not self.be(ms + 0x50) else 'cut' if self.be(ms + 0x60) else 'see')
                             self.textures[t].uses.append((o, m, names[k] if k < len(names) else 'Layer %d' % (k + 1)))
+                            if k == 0 and self.be(at + 0x3C) >> 24 == 0xF1:
+                                for x in self.textures[t + 1:t + (self.be(at + 0x3C) >> 16 & 0xFF)]:
+                                    x.extra = 'Animation'
+            import dirt
+            for r in dirt.own_list(b).values():
+                for t, name in zip(r, ('Dirt', 'Bruises', 'Wet specular')):
+                    if t is not None and t < len(self.textures):
+                        self.textures[t].extra = name
 
     def be(self, o):
         return struct.unpack_from('>I', self.b, o)[0]
@@ -236,6 +250,15 @@ class Tpr:
         at = at[only] + self.data
         np.frombuffer(self.b, np.uint8)[at[:, None] + np.arange(n)] = got.reshape(-1, 2)[:, ::-1].reshape(len(got), n)
         return True
+
+    def fit_own(self):
+        """the model's own dirt and bruises have to be as big as the color texture they lie on, or doa4mods does not use them"""
+        import dirt
+        from PIL import Image
+        for c, (*over, _) in dirt.own_list(self.b).items():
+            for i in over:
+                if i is not None and max(c, i) < len(self.textures) and (self.textures[i].w, self.textures[i].h) != (self.textures[c].w, self.textures[c].h):
+                    self.replace(i, np.asarray(Image.fromarray(self.decode(i)).resize((self.textures[c].w, self.textures[c].h), Image.LANCZOS)).copy())
 
     def describe(self, t, w, h, fmt, swz):
         """space at the end of the data and the record for it (as the Blender plugin writes them)"""
