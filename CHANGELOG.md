@@ -1,5 +1,22 @@
 # Changes
 
+## 1.33
+- Photo Mode is now in the Pause Menu. Clicking both sticks still opens it too (Rev 1 only).
+- Photo Mode: fixed depth of field, which did nothing. You can set the blur and the focus, and the pictures you take have them too.
+- Photo Mode: new Left Hand and Right Hand rows in the Pose panel, and motions now move the hands, the face and the mouth like in a match.
+- Photo Mode: pictures are saved with much less compression.
+- Music, Mods and Gallery menus: added the game's menu sounds.
+- Mods menu: it now has its own song, Zack's Shop, which also plays in the model viewer. You can change it in the Music menu.
+- Gallery: you can now remove pictures. Press BACK on a picture and choose Remove. This deletes the file.
+- Mods menu: Nikki now always appears. Before, she was sometimes missing.
+- Mods menu: the model viewer now keeps every costume in the picture. Costumes from the old games could be too high and the NPCs could be missing.
+- Xenia: fixed the text in Settings > Game Settings > Others that did not line up with its rows.
+- PC Recomp: fixed added costumes that always loaded the first costume of the fighter.
+- PC Recomp: doa4mods now passes on the sound functions that Dead or Alive 4 Online 0.4.50 and newer need to start.
+- Mod manager: fixed hair with holes or missing parts in the preview of some costumes.
+- Texture editor: normal maps that no part uses can be removed.
+- Model Editor: choosing None for a UV light, specular, normal map or reflection now really leaves it empty. Before, a blank texture took its place and the part could shine too much.
+
 ## 1.32
 - New option Wet Fighters: water makes fighters shiny and darker until they dry. It is off by default.
 - New option Dirty Fighters: each fall leaves some dirt on the clothes and bruises or scrapes on the skin. Water washes the dirt off. It is off by default.
