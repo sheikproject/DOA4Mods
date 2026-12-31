@@ -12,13 +12,16 @@ set DOA4_XEXTOOL=C:\path\to\xextool.exe
 build.cmd
 ```
 
-This makes three versions:
+This makes four versions:
 
 | File | For |
 |---|---|
 | `build\doa4mods.xex` | DashLaunch |
 | `build\title\doa4mods.xex` | Console without a DashLaunch plugin |
 | `build\xenia\plugins\544307D1` | Xenia |
+| `build\recomp` | Dead or Alive 4 Online, the PC Recomp |
+
+The last one also needs Python 3 and Visual Studio 2022 with C++. Set `DOA4_VCVARS` to your `vcvars64.bat` if it is not in the usual folder. `src/recomp/bridge.c` explains how it works. To put it in the mod manager, copy the two files of `build\recomp` to `manager\modmanager\recomp` before you build the manager.
 
 ### Blank pictures
 
