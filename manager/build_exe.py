@@ -52,6 +52,8 @@ def files():
         if not p.name.startswith('test_'):
             yield 'app/modmanager/' + p.name, p
     yield 'app/modmanager/doa4pc.exe', TOOLS / 'modmanager' / 'doa4pc.exe'
+    for n in ('winmm.dll', 'doa4mods.bin'):         # doa4mods for the PC Recomp (tools/make_recomp.py)
+        yield 'app/modmanager/recomp/' + n, TOOLS / 'modmanager' / 'recomp' / n
 
 
 def pack(data):
