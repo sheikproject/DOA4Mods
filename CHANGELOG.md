@@ -1,5 +1,28 @@
 # Changes
 
+## 1.32
+- New option Wet Fighters: water makes fighters shiny and darker until they dry. It is off by default.
+- New option Dirty Fighters: each fall leaves some dirt on the clothes and bruises or scrapes on the skin. Water washes the dirt off. It is off by default.
+- New Gallery in the main menu: look at your own .jpg and .bmp pictures, zoom in or choose some for a slideshow, like in DOA2 Ultimate. Put them in the folder `DOA4Mods\Gallery` (Rev 1 only).
+- Gallery: new Online page with pictures from other players. Press RT to open it. You can also send your own pictures from the game.
+- Music menu and Music tab: choose the song of the Gallery.
+- Each fighter can now have 250 costumes and hairstyles instead of 96.
+- Photo Mode: the head now moves with the body when you play a motion, turn or tilt a fighter.
+- Photo Mode: press START to take a picture without menus or life bars. It is saved in the Gallery.
+- Model Editor: effects can also appear during attacks. This works for every fighter.
+- Model Editor: new cherry blossoms effect.
+- Model Editor: new Wet and Dirt sliders set how wet and how dirty each part can get.
+- Model Editor: each texture can have your own dirt, bruises and wet specular texture.
+- Model Editor: new Remove button on the Textures page for textures that are not used.
+- Fixed specular textures added in the Model Editor that showed in the preview but not in the game. To repair a costume, make any change in the Model Editor and save it.
+- doa4mods now works in Dead or Alive 4 Online, the PC Recomp of the game: costumes, stages, music, Alpha looks, Photo Mode and all menus. Install it with the mod manager in Options > PC Recomp.
+- Fixed the Mods icon in the main menu, which was the Settings icon until you opened another menu.
+- Fixed small marks under the letters in the doa4mods window.
+- Mod manager: import the 11 stages of DOA1 Ultimate.
+- Mod manager: fixed missing letters in some titles, like the J in Jann Lee.
+- Mod manager: fixed Kasumi's DOA3 costumes 1 and 2, where the skin came through the sleeves. Import them again to get this fix.
+- Mod manager: fixed Tengu's missing wrists on the costumes from DOA2 Ultimate. Import them again to get this fix.
+
 ## 1.31
 - New Model Editor in the mod manager. It replaces the Specular Editor and the Textures tab, and saves all your changes in the costume's own files.
 - Model Editor: change the color, specular and transparency of each part, and give it a normal map, UV light, specular texture or reflection.
