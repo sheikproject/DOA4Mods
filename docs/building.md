@@ -23,6 +23,8 @@ This makes four versions:
 
 The last one also needs Python 3 and Visual Studio 2022 with C++. Set `DOA4_VCVARS` to your `vcvars64.bat` if it is not in the usual folder. `src/recomp/bridge.c` explains how it works. To put it in the mod manager, copy the two files of `build\recomp` to `manager\modmanager\recomp` before you build the manager.
 
+The online mode is in `src/online`. Run its own `build.cmd` to make `build\doa4online.xex`. It is the Xbox 360 client of [Dead or Alive 4 Online](https://github.com/Dwreckgg/doa4-online) by Dwreckgg. Changed parts are marked with `doa4mods:`.
+
 ### Blank pictures
 
 The released versions have a few small pictures from the game: the character icons, the menu font and the room in the Mods menu. They are not in this source code. These files are blank instead:
