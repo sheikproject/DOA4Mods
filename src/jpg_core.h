@@ -19,7 +19,11 @@ typedef struct {
     JpgHuff huff[2][4];
     JpgComp c[3];
     DWORD nc, w, h, hm, vm, restart, eob;
-    BYTE progressive;
+    BYTE progressive, strip;     /* strip: coef holds one row of MCUs, made into pixels at once */
+    /* the picture that is made: outW x outH, row by row */
+    DWORD *out, pitch, boxW, boxH, outW, outH, outY;
+    int *sum;                    /* outW x 3: what the lines of the row add up to */
+    int cs[64];
 } Jpg;
 
 static const BYTE JPG_ZIG[64] = {
@@ -125,6 +129,8 @@ static void JpgBlock(Jpg *j, JpgComp *c, short *b, int ss, int se, int ah, int a
     }
 }
 
+static BOOL JpgStart(Jpg *j, BOOL strip);
+static void JpgRow(Jpg *j, DWORD y);
 static BOOL JpgScan(Jpg *j, const BYTE *s, DWORD n)
 {
     JpgComp *in[3];
@@ -143,12 +149,14 @@ static BOOL JpgScan(Jpg *j, const BYTE *s, DWORD n)
         in[i]->td = t >> 4, in[i]->ta = t & 15;
         if ((!ss && !ah && !j->huff[0][t >> 4].ok) || (se && !j->huff[1][t & 15].ok)) return FALSE;
     }
+    if (j->strip || (!j->sum && !JpgStart(j, !j->progressive && k == j->nc))) return FALSE;
     for (i = 0; i < j->nc; i++) j->c[i].pred = 0;
     j->nbits = j->eob = 0;
     nx = k == 1 ? in[0]->w : (j->w + 8 * j->hm - 1) / (8 * j->hm);
     ny = k == 1 ? in[0]->hgt : (j->h + 8 * j->vm - 1) / (8 * j->vm);
     left = j->restart;
-    for (y = 0; y < ny; y++)
+    for (y = 0; y < ny; y++) {
+        DWORD my = j->strip ? 0 : y;
         for (x = 0; x < nx; x++) {
             if (j->restart && !left--) {
                 j->nbits = j->eob = 0;
@@ -157,15 +165,17 @@ static BOOL JpgScan(Jpg *j, const BYTE *s, DWORD n)
                 for (i = 0; i < j->nc; i++) j->c[i].pred = 0;
                 left = j->restart - 1;
             }
-            if (k == 1) JpgBlock(j, in[0], in[0]->coef + (y * in[0]->bw + x) * 64, ss, se, ah, al);
+            if (k == 1) JpgBlock(j, in[0], in[0]->coef + (my * in[0]->bw + x) * 64, ss, se, ah, al);
             else
                 for (i = 0; i < k; i++) {
                     DWORD u, v;
                     for (v = 0; v < in[i]->v; v++)
                         for (u = 0; u < in[i]->h; u++)
-                            JpgBlock(j, in[i], in[i]->coef + ((y * in[i]->v + v) * in[i]->bw + x * in[i]->h + u) * 64, ss, se, ah, al);
+                            JpgBlock(j, in[i], in[i]->coef + ((my * in[i]->v + v) * in[i]->bw + x * in[i]->h + u) * 64, ss, se, ah, al);
                 }
         }
+        if (j->strip) JpgRow(j, y);
+    }
     return TRUE;
 }
 
@@ -213,12 +223,8 @@ static BOOL JpgFrame(Jpg *j, const BYTE *s, DWORD n)
     mx = (j->w + 8 * j->hm - 1) / (8 * j->hm), my = (j->h + 8 * j->vm - 1) / (8 * j->vm);
     for (i = 0; i < s[5]; i++) {
         JpgComp *c = &j->c[i];
-        DWORD size;
         c->bw = mx * c->h, c->bh = my * c->v;
         c->w = ((j->w * c->h + j->hm - 1) / j->hm + 7) / 8, c->hgt = ((j->h * c->v + j->vm - 1) / j->vm + 7) / 8;
-        size = c->bw * c->bh * 64 * sizeof(short);
-        if ((c->coef = (short *)CoreAlloc(size)) == NULL) return FALSE;
-        memset(c->coef, 0, size);
     }
     j->nc = s[5];
     return TRUE;
@@ -256,17 +262,82 @@ static BOOL JpgTables(Jpg *j, BYTE m, const BYTE *s, DWORD n)
 
 static int JpgClip(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
+/* before the first scan: the size of the picture and the memory. A strip needs little: a whole picture of 1280 x 720 is 5.5 MB,
+ * and the console has no more than a few. Progressive pictures come in layers, so they need all of it */
+static BOOL JpgStart(Jpg *j, BOOL strip)
+{
+    DWORD i, x, w = j->boxW, h = (j->h * j->boxW + j->w / 2) / j->w;
+    if (h > j->boxH) h = j->boxH, w = (j->w * j->boxH + j->h / 2) / j->h;
+    if (w > j->w) w = j->w, h = j->h;   /* never larger than it is */
+    if (!w) w = 1;
+    if (!h) h = 1;
+    j->outW = w, j->outH = h, j->outY = 0;
+    for (i = 0; i < 8; i++) for (x = 0; x < 8; x++) j->cs[i * 8 + x] = i ? JpgCos((2 * x + 1) * i) : 2896;
+    for (i = 0; i < j->nc; i++) {
+        JpgComp *c = &j->c[i];
+        DWORD size = c->bw * (strip ? c->v : c->bh) * 64 * sizeof(short);
+        if ((c->coef = (short *)CoreAlloc(size)) == NULL) return FALSE;
+        memset(c->coef, 0, size);
+    }
+    if ((j->sum = (int *)CoreAlloc(w * 3 * sizeof(int))) == NULL) return FALSE;
+    memset(j->sum, 0, w * 3 * sizeof(int));
+    j->strip = (BYTE)strip;
+    return TRUE;
+}
+
+/* the row y of MCUs: its samples, then every line goes into the sums of the pixels it belongs to */
+static void JpgRow(Jpg *j, DWORD y)
+{
+    DWORD i, k, x, u, top = y * 8 * j->vm, line;
+    for (i = 0; i < j->nc; i++) {
+        JpgComp *c = &j->c[i];
+        short *b = c->coef + (j->strip ? 0 : y * c->v * c->bw * 64);
+        for (k = 0; k < c->bw * c->v; k++) JpgIdct(b + k * 64, j->q[c->tq], j->cs);
+    }
+    for (line = 0; line < 8 * j->vm && top + line < j->h && j->outY < j->outH; line++) {
+        DWORD y0 = j->outY * j->h / j->outH, y1 = (j->outY + 1) * j->h / j->outH;
+        for (i = 0; i < j->nc; i++) {
+            const JpgComp *c = &j->c[i];
+            DWORD cy = line * c->v / j->vm;
+            const short *b = c->coef + (((j->strip ? 0 : y * c->v) + (cy >> 3)) * c->bw) * 64 + (cy & 7) * 8;
+            for (x = 0; x < j->outW; x++) {
+                DWORD x1 = (x + 1) * j->w / j->outW;
+                int s = 0;
+                for (u = x * j->w / j->outW; u < x1; u++) {
+                    DWORD cx = u * c->h / j->hm;
+                    s += b[(cx >> 3) * 64 + (cx & 7)];
+                }
+                j->sum[x * 3 + i] += s;
+            }
+        }
+        if (top + line + 1 < y1) continue;
+        for (x = 0; x < j->outW; x++) {
+            int *s = j->sum + x * 3, cnt = (int)(((x + 1) * j->w / j->outW - x * j->w / j->outW) * (y1 - y0)), r, g, b;
+            for (i = 0; i < j->nc; i++) s[i] = (s[i] * 16 + cnt / 2) / cnt;   /* four more bits */
+            if (j->nc == 1) r = g = b = s[0] >> 4;
+            else {
+                int cb = s[1] - 128 * 16, cr = s[2] - 128 * 16, l = s[0] * 1024 + 8192;
+                r = (l + 1436 * cr) >> 14, g = (l - 352 * cb - 731 * cr) >> 14, b = (l + 1815 * cb) >> 14;
+            }
+            j->out[j->outY * j->pitch + x] = 0xFF000000u | (DWORD)JpgClip(r) << 16 | (DWORD)JpgClip(g) << 8 | (DWORD)JpgClip(b);
+            s[0] = s[1] = s[2] = 0;
+        }
+        j->outY++;
+    }
+    if (j->strip) for (i = 0; i < j->nc; i++) memset(j->c[i].coef, 0, j->c[i].bw * j->c[i].v * 64 * sizeof(short));
+}
+
 /* the file p as ARGB in out (pitch pixels a row, only written to), fitted into boxW x boxH; its size goes to w, h */
 static BOOL JpgFit(const BYTE *p, DWORD n, DWORD *out, DWORD pitch, DWORD boxW, DWORD boxH, DWORD *w, DWORD *h)
 {
     Jpg *j = (Jpg *)CoreAlloc(sizeof(Jpg));
-    int cs[64];
-    DWORD i, k, x, y, scans = 0;
+    DWORD i, k, y, scans = 0;
     BOOL ok = FALSE, bad = FALSE;
     *w = *h = 0;
     if (!j) return FALSE;
     memset(j, 0, sizeof *j);
     j->p = p, j->end = p + n;
+    j->out = out, j->pitch = pitch, j->boxW = boxW, j->boxH = boxH;
     if (n < 4 || p[0] != 0xFF || p[1] != 0xD8) bad = TRUE;
     else j->p += 2;
     while (!bad) {
@@ -284,41 +355,14 @@ static BOOL JpgFit(const BYTE *p, DWORD n, DWORD *out, DWORD pitch, DWORD boxW, 
         else if (m == 0xDA) {
             if (++scans > 40 || !j->nc || !JpgScan(j, s, k)) bad = TRUE;
             else ok = TRUE;
+            if (j->strip) break;
         }
     }
     if (ok) {
-        for (i = 0; i < 8; i++) for (x = 0; x < 8; x++) cs[i * 8 + x] = i ? JpgCos((2 * x + 1) * i) : 2896;
-        for (i = 0; i < j->nc; i++)
-            for (k = 0; k < j->c[i].bw * j->c[i].bh; k++) JpgIdct(j->c[i].coef + k * 64, j->q[j->c[i].tq], cs);
-        *w = boxW, *h = (j->h * boxW + j->w / 2) / j->w;
-        if (*h > boxH) *h = boxH, *w = (j->w * boxH + j->h / 2) / j->h;
-        if (*w > j->w) *w = j->w, *h = j->h;   /* never larger than it is */
-        if (!*w) *w = 1;
-        if (!*h) *h = 1;
-        for (y = 0; y < *h; y++)
-            for (x = 0; x < *w; x++) {
-                DWORD x0 = x * j->w / *w, x1 = (x + 1) * j->w / *w, y0 = y * j->h / *h, y1 = (y + 1) * j->h / *h, u, v, cnt;
-                int s[3] = {0, 0, 0}, r, g, b;
-                if (x1 == x0) x1++;
-                if (y1 == y0) y1++;
-                cnt = (x1 - x0) * (y1 - y0);
-                for (i = 0; i < j->nc; i++) {
-                    const JpgComp *c = &j->c[i];
-                    for (v = y0; v < y1; v++)
-                        for (u = x0; u < x1; u++) {
-                            DWORD cx = u * c->h / j->hm, cy = v * c->v / j->vm;
-                            s[i] += c->coef[((cy >> 3) * c->bw + (cx >> 3)) * 64 + (cy & 7) * 8 + (cx & 7)];
-                        }
-                    s[i] = (s[i] * 16 + (int)cnt / 2) / (int)cnt;   /* four more bits */
-                }
-                if (j->nc == 1) r = g = b = s[0] >> 4;
-                else {
-                    int cb = s[1] - 128 * 16, cr = s[2] - 128 * 16, l = s[0] * 1024 + 8192;
-                    r = (l + 1436 * cr) >> 14, g = (l - 352 * cb - 731 * cr) >> 14, b = (l + 1815 * cb) >> 14;
-                }
-                out[y * pitch + x] = 0xFF000000u | (DWORD)JpgClip(r) << 16 | (DWORD)JpgClip(g) << 8 | (DWORD)JpgClip(b);
-            }
+        if (!j->strip) for (y = 0; y * 8 * j->vm < j->h; y++) JpgRow(j, y);
+        *w = j->outW, *h = j->outH;
     }
+    CoreFree(j->sum);
     for (i = 0; i < 3; i++) CoreFree(j->c[i].coef);
     CoreFree(j);
     return ok;

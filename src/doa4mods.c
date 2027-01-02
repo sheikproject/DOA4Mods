@@ -27,7 +27,7 @@
 #include "expected.h"
 #include "story_sites.h"
 
-#define PLUGIN_VERSION  "1.33"
+#define PLUGIN_VERSION  "1.34"
 /* DOA4_TITLE: the game module build (build\title\doa4mods.xex), loaded by the patched
  * default.xex while DOA4 runs; else the DashLaunch plugin (a system DLL, always loaded) */
 #ifdef DOA4_XENIA
@@ -600,6 +600,22 @@ static BYTE v_hair[NUM_CHARS][MAX_COSTUMES];
 static BYTE v_map_len[NUM_CHARS], v_costumes[NUM_CHARS];
 static BYTE CosCount(DWORD c) { return v_costumes[c]; }
 static BYTE s_cosNew[NUM_CHARS];   /* costumes saved during this character select: last until the next one */
+#ifdef DOA4_TITLE
+#define HAS_NET                    /* the online mode (online.c) */
+static BOOL s_netIn;                 /* in a room of DOA ONLINE: the game's own lists are in */
+static BOOL s_netAlpha;            /* its host allows Alpha-152 */
+static DWORD s_ret_map[NUM_CHARS], s_ret_hair[NUM_CHARS];   /* the game's own lists */
+static BYTE s_ret_len[NUM_CHARS];
+static void NetFrame(void);
+static BOOL NetInput(DWORD user, WORD pressed, WORD *buttons);
+static BOOL NetOn(void);
+static void NetDraw(void);
+static void NetService(void);
+static void NetPanel(DWORD player, DWORD chr);
+#else
+#define s_netIn FALSE
+#define s_netAlpha FALSE
+#endif
 static BOOL s_opt_tabs = TRUE;     /* costume_tabs = 1: the costumes sorted by game on character select */
 static BOOL s_opt_intro;           /* skip_intro = 1: no movie when the game starts */
 static BOOL s_opt_dirt;            /* dirty_fighters = 1: falls make them dirty (dirt.c) */
@@ -638,6 +654,9 @@ static void CopyTables(DWORD c)
     s_modded[c] = 1;
     s_list_len[c] = (BYTE)ListLength(c);
     s_map_len[c] = G8(G_MAP_COUNT + c);
+#ifdef HAS_NET
+    s_ret_map[c] = G32(G_MAP + c * 4), s_ret_hair[c] = G32(G_HAIR_COUNTS + c * 4), s_ret_len[c] = s_map_len[c];
+#endif
     s_costumes[c] = s_retail_costumes[c] = G8(G_COSTUME_LIMIT + c);
     for (i = 0; i < (DWORD)s_list_len[c] * 4; i++) s_list[c][i] = G16(G32(G_CHAR_FILE_TABLE + c * 8 + 4) + i * 2);
     for (i = 0; i < s_map_len[c]; i++) s_map[c][i] = G8(G32(G_MAP + c * 4) + i);
@@ -4343,6 +4362,105 @@ __declspec(naked) static void Tramp_ScenePasses(void)
     }
 }
 
+#ifdef DOA4_TITLE
+__declspec(naked) static void Tramp_NetFight(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 148  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+__declspec(naked) static void Tramp_NetTeam(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 149  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+__declspec(naked) static void Tramp_NetNext(void)
+{
+    __asm {
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        li r3, 150  /* never runs; keeps the slots distinct */
+        blr
+    }
+}
+
+#endif
+
 __declspec(naked) static void Tramp_HelRound(void)
 {
     __asm {
@@ -5237,6 +5355,7 @@ static BOOL CosTab(DWORD c, DWORD cos, DWORD n, DWORD *lo, DWORD *hi, DWORD *gam
     DWORD i, at = 0, first = 0, g = 0, last = 0xFF;
     BOOL found = FALSE;
     *lo = 0, *hi = n, *game = 0;
+    if (s_netIn) return FALSE;
     if (!s_opt_tabs || c >= NUM_CHARS || !s_modded[c]) return FALSE;
     if (n > v_costumes[c]) n = v_costumes[c];
     if (cos >= n) return FALSE;
@@ -5252,6 +5371,22 @@ static BOOL CosTab(DWORD c, DWORD cos, DWORD n, DWORD *lo, DWORD *hi, DWORD *gam
     if (!first && i == n) return FALSE;
     *lo = first, *hi = i, *game = last;
     return TRUE;
+}
+
+static void PointGame(DWORD c)
+{
+    G32(G_CHAR_FILE_TABLE + c * 8 + 4) = (DWORD)s_list[c];
+#ifdef HAS_NET
+    if (s_netIn) {        /* the files of the added costumes stay: this console's own fighter can wear them */
+        G32(G_MAP + c * 4) = s_ret_map[c];
+        G32(G_HAIR_COUNTS + c * 4) = s_ret_hair[c];
+        G8(G_MAP_COUNT + c) = s_ret_len[c];
+        return;
+    }
+#endif
+    G32(G_MAP + c * 4) = (DWORD)v_map[c];
+    G32(G_HAIR_COUNTS + c * 4) = (DWORD)v_hair[c];
+    G8(G_MAP_COUNT + c) = v_map_len[c];
 }
 
 /* the visible tables from the full ones (game thread or start-up, never during character
@@ -5281,13 +5416,26 @@ static void ApplyVisible(void)
                 if (!hn || i < hm || i >= hm + hn) v_map[c][n++] = s_map[c][i];
             v_map_len[c] = (BYTE)n;
         }
-        G32(G_CHAR_FILE_TABLE + c * 8 + 4) = (DWORD)s_list[c];
-        G32(G_MAP + c * 4) = (DWORD)v_map[c];
-        G32(G_HAIR_COUNTS + c * 4) = (DWORD)v_hair[c];
-        G8(G_MAP_COUNT + c) = v_map_len[c];
+        PointGame(c);
     }
     s_vis_dirty = FALSE;
 }
+
+#ifdef DOA4_RECOMP
+/* the Recomp's menu has boxes for three extra costumes (Helena, Kokoro, Christie): a click gives the game its own tables
+ * for that fighter. Ours go back in each time, they have those costumes too (hidden_costumes) */
+static void KeepTables(void)
+{
+    DWORD c;
+    if (s_vis_dirty) return;      /* they are being made */
+    for (c = 0; c < NUM_CHARS; c++)
+        if (s_modded[c] && v_map_len[c] && (G32(G_MAP + c * 4) != (DWORD)v_map[c] || G32(G_HAIR_COUNTS + c * 4) != (DWORD)v_hair[c]
+                                            || G8(G_MAP_COUNT + c) != v_map_len[c])) {
+            PointGame(c);
+            Log("the Recomp changed the costumes of character %u, changed back", c);
+        }
+}
+#endif
 
 static BOOL s_alphaGridOk;               /* alpha_select switchable */
 static BOOL s_stage_list_on;              /* the plugin's stage list is in (tag_all_stages switchable) */
@@ -5312,6 +5460,12 @@ static void Hook_FillCounts(DWORD a, DWORD b, DWORD c, BYTE *counts)
     for (id = 0; id < NUM_CHARS; id++) {
         /* what the character's tables hold: retail (82C34888) plus the plugin's costumes */
         DWORD retail = G8(G_COSTUME_LIMIT + id), avail = s_modded[id] ? CosCount(id) : retail;
+#ifdef HAS_NET
+        if (s_netIn) {
+            if (counts[id] > retail || (id == ALPHA_CHAR && s_netAlpha)) counts[id] = (BYTE)retail;
+            continue;
+        }
+#endif
         if (counts[id] < retail && !s_modded[id]) continue;  /* not everything unlocked yet: keep */
         /* a character with costumes of the plugin shows all of them, else the added ones
          * (after the retail list) stay out of reach while one retail costume is locked */
@@ -6088,6 +6242,9 @@ static DWORD Hook_CosLabels(DWORD a, DWORD panel, DWORD c, DWORD d, DWORD e, DWO
     DWORD chr = G8(panel + 0x1D), pl = G8(panel + 8), n = 1, v = s_opt_cos_rows, first, lo, hi, game, r, all;
     BOOL tab;
     long cur = (long)G32(panel + 0x2C);
+#ifdef HAS_NET
+    NetPanel(pl, chr);
+#endif
     if (chr <= 0x18 && pl < 4) n = G8(T(0x83103000) + pl * 0x19 + chr);
     all = n;
     CosLabelsBuild();
@@ -6740,15 +6897,16 @@ static BOOL PatchAlphaSelect(void)
 static void ApplyAlphaGrid(void)
 {
     DWORD i;
+    BOOL on = s_netIn ? s_netAlpha : s_opt_alpha;
     if (!s_alphaGridOk) return;
     /* slot 23 itself has to be RANDOM: A on it looks for a 0xFF entry in the grid (825250AC) and does nothing
      * without one. The game fills slot 23 from the special entry when it starts (82A3DCB0), maybe after the
      * plugin: so written again each time character select opens. The special entry (locked slots) stays. */
     for (i = 0; i < 0x28; i++) {
-        G8(G_GRID_SLOT22 + i) = s_opt_alpha ? ALPHA_SLOT_NEW[i] : ALPHA_SLOT_OLD[i];
-        G8(G_GRID_SLOT22 + 0x28 + i) = s_opt_alpha ? ALPHA_SLOT_OLD[i] : SPECIAL_SLOT_OLD[i];
+        G8(G_GRID_SLOT22 + i) = on ? ALPHA_SLOT_NEW[i] : ALPHA_SLOT_OLD[i];
+        G8(G_GRID_SLOT22 + 0x28 + i) = on ? ALPHA_SLOT_OLD[i] : SPECIAL_SLOT_OLD[i];
     }
-    G8(G_SLOT23_SHOWN) = s_opt_alpha ? 1 : 0;
+    G8(G_SLOT23_SHOWN) = on ? 1 : 0;
 }
 
 /* words the patch changes, with their Rev 1 values */
@@ -7143,6 +7301,8 @@ static void Hook_VariantSet(void)
     ((VoidFn)Tramp_VariantSet)();
 }
 
+#include "online.c"
+
 /* prologues of the two trace hooks (mflr; bl __savegprlr; stwu; ...) */
 static const ExpectedCode TRACE_CODE[] = {
     {0x823FE870, {0x7D8802A6, 0x48604581, 0x9421FF80, 0x546B063E}},  /* CHR_Request */
@@ -7319,6 +7479,9 @@ static long PatchGame(void)
     MenuInstall();
     ApplyVisible();
     Log("hooks installed, %d costume(s) added", added);
+#ifdef HAS_NET
+    NetLoad();
+#endif
     return added;
 }
 
@@ -7440,6 +7603,9 @@ run:
             ReportUnfit();
             FireReport();
             if (done && !ignored) MenuService();
+#ifdef HAS_NET
+            NetService();
+#endif
             if (s_story_on) UpdateStoryShadows();
             FlushTrace();
             if (s_opt_trace && done) {
@@ -7501,11 +7667,11 @@ static void KeepCrashFilter(void) {}
 
 #ifdef GAME_WAITS
 /* every hook has to be in before the game starts: on a console (1.15) the game ran while its code was being
- * changed, a random crash at the start. 12 s at most: then as before */
+ * changed, a random crash at the start. 60 s at most, then it starts anyway: 221 costumes take 13 s (12 was too short) */
 static void WaitPatched(void)
 {
     DWORD k, t0 = GetTickCount();
-    for (k = 0; k < 1200 && !s_patched; k++) Sleep(10);
+    for (k = 0; k < 6000 && !s_patched; k++) Sleep(10);
     Log("the game waited %u ms for the plugin%s", GetTickCount() - t0, s_patched ? "" : " and starts without it");
 }
 #endif

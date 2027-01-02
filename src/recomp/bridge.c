@@ -432,6 +432,7 @@ static void Pad(Ctx *c, u8 *base, u32 user, u32 out)     /* what the game's func
         u32 k = key[i].b >> 28, ok = k < 12 || (k == 12 ? rd32(0x83033B60u) >> 24 && rd32(0x83033BFCu) >> 24 : rd32(0x831037A0u) == 0 && rd32(0x831037B4u) != 0);
         if (!ok) { t0 = GetTickCount() - (u32)(key[i].at * 1000); return; }
         key[i].n = 0;
+        if (k == 14) { wr32(0x82C348C0u + 7 * 4, rd32(0x82C348C0u)), wr32(0x82C34928u + 7 * 4, rd32(0x82C34928u)), wr8(0x82C348A4u + 7, 6); }  /* E: like a click on Helena's box */
         Log(k == 10 ? "TEST picture" : k == 11 ? "TEST end" : "TEST goes on");
     }
     for (i = 0; i < n; i++) if (t >= key[i].at && t < key[i].at + key[i].n / 60.0) {
@@ -585,8 +586,10 @@ static void Start(Ctx *ctx, u8 *base)
     s_start(ctx, base);
 }
 
-/* the Recomp's own costumes, stages and labels are left out (its option for that): they use the same lists as ours */
-#define VANILLA L" --doa4_vanilla_only=true"
+/* the Recomp's own costumes, stages and labels are left out (its option for that): they use the same lists as ours.
+ * So do its three boxes of extra costumes: with one on, doa4mods finds changed tables and does not start.
+ * doa4mods has those costumes itself (hidden_costumes) */
+#define VANILLA L" --doa4_vanilla_only=true --doa4_helena_opera=false --doa4_kokoro_kimonos=false --doa4_christie_costume=false"
 static wchar_t *s_line;
 static wchar_t *WINAPI MyLine(void) { return s_line; }
 static void LineOf(u8 *mod)              /* a module that asks for the command line gets ours */
@@ -610,7 +613,7 @@ static void OwnContentOff(void)
     static const wchar_t *const M[] = {NULL, L"rexapp.dll", L"rexbase.dll", L"rexui.dll", L"SDL3.dll"};
     const wchar_t *is = GetCommandLineW();
     u32 i;
-    if ((s_line = calloc(wcslen(is) + 64, sizeof *s_line)) == NULL) return;
+    if ((s_line = calloc(wcslen(is) + wcslen(VANILLA) + 1, sizeof *s_line)) == NULL) return;
     wcscpy(s_line, is), wcscat(s_line, VANILLA);
     for (i = 0; i < sizeof M / sizeof M[0]; i++) {
         HMODULE m = GetModuleHandleW(M[i]);
@@ -628,7 +631,27 @@ static int OnlineMatch(void)
     return is;
 }
 
-static void Install(void)
+/* what the Recomp says about DOA ONLINE (its versions after 0.4.52 have these two functions). It keeps DOA ONLINE closed
+ * while mods are on; DOA4_NO_MODS=1 or --no-doa4mods starts the game without them, so online works with winmm.dll in place */
+#define ONLINE_FLAGS "Doa4OnlineFlags"
+#define ONLINE_MODS  "Doa4SetModActive"
+#define ONLINE_SESSION 0x02u      /* an online match runs in this process */
+#define ONLINE_NO_MODS 0x04u
+static int NoMods(void)
+{
+    u32 (*flags)(void) = (u32 (*)(void))GetProcAddress(GetModuleHandleW(NULL), ONLINE_FLAGS);
+    wchar_t v[4];
+    if (flags && (flags() & (ONLINE_SESSION | ONLINE_NO_MODS))) return 1;
+    if (GetEnvironmentVariableW(L"DOA4_NO_MODS", v, 4) == 1 && v[0] == L'1') return 1;
+    return wcsstr(GetCommandLineW(), L"--no-doa4mods") != NULL || OnlineMatch();
+}
+static void ModsActive(u32 on)
+{
+    void (*set)(u32) = (void (*)(u32))GetProcAddress(GetModuleHandleW(NULL), ONLINE_MODS);
+    if (set) set(on);
+}
+
+static int Install(void)          /* 1: doa4mods starts with the game */
 {
     wchar_t *e;
     u8 *p, *stub, *back;
@@ -637,17 +660,17 @@ static void Install(void)
     DWORD old;
     s32 rel;
     GetModuleFileNameW(NULL, s_dir, MAX_PATH);
-    if ((e = wcsrchr(s_dir, L'\\')) == NULL || _wcsicmp(e + 1, L"dead_or_alive_4.exe")) return;
+    if ((e = wcsrchr(s_dir, L'\\')) == NULL || _wcsicmp(e + 1, L"dead_or_alive_4.exe")) return 0;
     wcscpy(e, L"\\doa4mods");
-    if (GetFileAttributesW(s_dir) == INVALID_FILE_ATTRIBUTES || OnlineMatch()) return;
+    if (GetFileAttributesW(s_dir) == INVALID_FILE_ATTRIBUTES || NoMods()) return 0;
     ModsFolder();
-    if (!FindTable()) { Fail("this version of the Recomp is not known"); return; }
+    if (!FindTable()) { Fail("this version of the Recomp is not known"); return 0; }
     f = Find(GAME_ENTRY);
-    if (f < 0 || s_fn[f].guest != GAME_ENTRY || (s_near = NearBlock(0x100000)) == NULL) { Fail("the start of the game was not found"); return; }
+    if (f < 0 || s_fn[f].guest != GAME_ENTRY || (s_near = NearBlock(0x100000)) == NULL) { Fail("the start of the game was not found"); return 0; }
     s_nearAt = s_near, s_nearEnd = s_near + 0x100000;
     p = (u8 *)s_fn[f].host, stub = NearCode(20), back = NearCode(48);
     while (n < 5 && (k = X64Len(p + n)) != 0) n += k;
-    if (n < 5) { Fail("the start of the game cannot be changed"); return; }
+    if (n < 5) { Fail("the start of the game cannot be changed"); return 0; }
     memcpy(back, p, n), Abs(back + n, p + n), s_start = (HostFn)back;
     Abs(stub, (const void *)Start);
     rel = (s32)(stub - (p + 5));
@@ -656,6 +679,7 @@ static void Install(void)
     VirtualProtect(p, 8, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, 8);
     OwnContentOff();
+    return 1;
 }
 
 /* ---- the real winmm.dll: each of its functions is here as a jump to it (the Recomp and SDL3.dll use more with each version) */
@@ -691,7 +715,7 @@ BOOL WINAPI DllMain(HINSTANCE me, DWORD why, LPVOID r)
     (void)r;
     if (why == DLL_PROCESS_ATTACH) {
         s_me = (u8 *)me, s_meEnd = s_me + ((IMAGE_NT_HEADERS64 *)(s_me + ((IMAGE_DOS_HEADER *)me)->e_lfanew))->OptionalHeader.SizeOfImage;
-        DisableThreadLibraryCalls(me), RealWinmm(), Install();
+        DisableThreadLibraryCalls(me), RealWinmm(), ModsActive((u32)Install());
     }
     return TRUE;
 }

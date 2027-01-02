@@ -100,7 +100,7 @@ static void NewsFetch(void)
 static __declspec(noinline) void NewsService(void)
 {
     DWORD t = GetTickCount() - s_nwSeen;
-    if (s_nwRun && (s_mdOpen || s_updWant || t > 1500)) s_netStop = TRUE;
+    if (s_nwRun && (s_mdOpen || s_glOpen || s_updWant || t > 1500)) s_netStop = TRUE;
     if (!s_nwPix || s_updRun || s_nwRun) return;
     if (t <= 1500) s_nwOn = TRUE;    /* back in time */
     else {

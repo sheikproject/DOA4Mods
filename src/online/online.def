@@ -1,0 +1,3 @@
+LIBRARY doa4online
+EXPORTS
+    OnlineApi @1 NONAME

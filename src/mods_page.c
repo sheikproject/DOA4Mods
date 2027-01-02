@@ -9,7 +9,15 @@ typedef struct { void *h; DWORD size; } OsFile;
 LONG NtSetInformationFile(HANDLE handle, DM_IOSB *io, PVOID info, DWORD length, DWORD infoClass);
 VOID XeCryptRandom(PBYTE out, DWORD n);
 
-static void *CoreAlloc(DWORD n) { return MemAlloc(n); }
+/* large pieces leave the game 1.5 MB: the console stops when nothing is left */
+static BOOL MemRoom(DWORD n)
+{
+    MEMORYSTATUS ms;
+    if (n < 0x40000) return TRUE;
+    GlobalMemoryStatus(&ms);
+    return ms.dwAvailPhys >= n + 0x180000;
+}
+static void *CoreAlloc(DWORD n) { return MemRoom(n) ? MemAlloc(n) : NULL; }
 static void CoreFree(void *p) { MemFree(p); }
 
 static BOOL OsOpen(const char *name, BOOL make, OsFile *f)

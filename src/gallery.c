@@ -266,7 +266,7 @@ static BOOL GlRead(DWORD i, DWORD *out, DWORD pitch, DWORD boxW, DWORD boxH, WOR
     char path[GL_NAME + 16], *e;
     BOOL small = s_glNow && boxW <= GL_W;
     DWORD n = small ? s_gl[i].small : s_gl[i].size, w = 0, h = 0, t0 = GetTickCount();
-    BYTE *p = (BYTE *)MemAlloc(n);
+    BYTE *p = (BYTE *)CoreAlloc(n);
     BOOL ok = FALSE;
     _snprintf(path, sizeof path, s_glNow ? small ? "small/%s" : "%s" : "Gallery\\%s", s_gl[i].name);
     if (small && (e = strrchr(path, '.')) != NULL) strcpy(e, ".jpg");
@@ -397,7 +397,11 @@ static void GlLoad(void)
 #else
     else GlFolder(g_modsDir);
 #endif
-    Log("gallery: %u pictures %s %s", s_glN, net ? "online" : "in the folder", net ? s_glErr : "");
+    {
+        MEMORYSTATUS ms;
+        GlobalMemoryStatus(&ms);
+        Log("gallery: %u pictures %s %s, %u KB free", s_glN, net ? "online" : "in the folder", net ? s_glErr : "", (DWORD)ms.dwAvailPhys >> 10);
+    }
     if (net != s_glNet) return;
     for (net = 0; net < GL_MOST; net++) s_glIn[net] = (DWORD)net < s_glN;
     __sync();
@@ -408,7 +412,7 @@ static DWORD WINAPI GlThread(LPVOID none)
 {
     DWORD i;
     (void)none;
-    while (s_glOpen && !s_fontTexels) Sleep(20);
+    while (s_glOpen && (!s_fontTexels || s_nwRun)) Sleep(20);       /* the news of the main menu reads pictures too: one at a time */
     s_glN = 0, s_glShow = 0, s_glSwap = 0;
     for (i = 0; i < GL_CELLS; i++) s_glHas[i] = 0;
     s_glBigHas[0] = s_glBigHas[1] = 0;

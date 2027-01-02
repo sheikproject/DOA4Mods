@@ -54,7 +54,7 @@ static void PicRec(DWORD *r, const void *texels, DWORD pitch, DWORD h)
 }
 static DWORD *PicMem(DWORD w, DWORD h)
 {
-    DWORD *p = (DWORD *)XPhysicalAlloc(w * h * 4, MAXULONG_PTR, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
+    DWORD *p = MemRoom(w * h * 4) ? (DWORD *)XPhysicalAlloc(w * h * 4, MAXULONG_PTR, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE) : NULL;
     if (p) memset(p, 0, w * h * 4);
     return p;
 }

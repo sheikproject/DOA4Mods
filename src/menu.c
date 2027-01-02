@@ -2277,19 +2277,11 @@ static void MenuInput(DWORD user, XINPUT_GAMEPAD *pad)
     pressed = (WORD)(b & ~s_menuPrev[user]);
     s_menuPrev[user] = b;
     if (pressed) InterlockedOr(&s_setPressed, pressed);
+#ifdef HAS_NET
+    if (NetInput(user, pressed, &pad->wButtons)) return;
+#endif
 
-    if (!s_menuOpen) {
-        /* on character select, for the costume under that player's cursor: LB the Alpha-look
-         * editor, RB the material editor */
-        if (s_on_select && s_sel_on && (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) &&
-            !(pad->wButtons & XINPUT_GAMEPAD_BACK) && !s_fontFailed && !s_kbState && SelectScene()) {
-            DWORD p = user < 2 ? user : 0;
-            if (EditorReady(p)) {
-                if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) EditorOpen(user, p);
-                else MatEditorOpen(user, p);
-            }
-        }
-    } else if (user == s_menuOwner) {
+    if (s_menuOpen && user == s_menuOwner) {
         DWORD dirs = b & MENU_DIRS, act = 0;
         /* never an invisible editor holding the pad (no 2D pass, no font, no free sprite
          * slot: closed after about 1.5 s); closed as well when the cursor's costume changes
@@ -2347,6 +2339,12 @@ static void MenuInput(DWORD user, XINPUT_GAMEPAD *pad)
 static DWORD Hook_GetState(DWORD user, XINPUT_STATE *state)
 {
     DWORD r = XInputGetState(user, state);
+#ifdef DOA4_RECOMP
+    if (!user) KeepTables();
+#endif
+#ifdef HAS_NET
+    if (!user) NetFrame();
+#endif
     if (r == 0 && user < 4) MenuInput(user, &state->Gamepad);
     return r;
 }
@@ -2450,6 +2448,9 @@ static void Hook_FlushQueue(void)
     news = s_nwOn && UpdSmallOn();
     full = s_menuOpen || s_viewOpen || s_optOpen || s_sv || pale;
     small = UpdSmallOn() || TabsOn();
+#ifdef HAS_NET
+    if (NetOn()) small = TRUE;
+#endif
     if ((full || news || small) && MenuFontInit() && (slot = MenuFreeSlot()) != 0) {
         const DWORD *base = (const DWORD *)G32(G_SPR_HANDLES);
         const short *r = (const short *)G32(G_SPR_RECTS);
@@ -2508,6 +2509,15 @@ static void Hook_FlushQueue(void)
         TabsDraw();
         G8(G_SPR_CLIP) = clip;
     }
+#ifdef HAS_NET
+    if (NetOn() && !full) {
+        BYTE clip = G8(G_SPR_CLIP);
+        s_menuScale = G32(G_BACKBUFFER_W) ? (float)G32(G_BACKBUFFER_W) / 1280.0f : 1.0f;
+        G8(G_SPR_CLIP) = 0;
+        NetDraw();
+        G8(G_SPR_CLIP) = clip;
+    }
+#endif
     s_baseOwn = FALSE;
     ((VoidFn)Tramp_FlushQueue)();
     if (slot) {
