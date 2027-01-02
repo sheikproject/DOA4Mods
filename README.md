@@ -1,6 +1,6 @@
 # doa4mods
 
-A mod plugin for **Dead or Alive 4** on Xbox 360. It adds new costumes, recolors and stages to the game **without replacing the original ones**, and adds new menus and a photo mode.
+A mod plugin for **Dead or Alive 4** on Xbox 360. It adds new costumes, recolors and stages to the game **without replacing the original ones**, and adds new menus, a photo mode and online play.
 
 It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and your save are not changed.
 
@@ -24,7 +24,6 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 - **Mods:** turn mods on or off, preview them, remove them, or download new ones from GameBanana.
 - **Music:** choose the fight song of each character. You can add your own songs too. See the [music guide](docs/music.md).
 - **Gallery:** look at your own pictures from the folder `DOA4Mods\Gallery`, see pictures of other players online and send yours.
-- **Alpha Editor and Material Editor:** change colors and shine on the character select screen and save the result as a new costume.
 - **Extra settings** in Settings > Game > Others.
 
 **Photo Mode**
@@ -33,8 +32,14 @@ It works on modded consoles (RGH / JTAG) and on Xenia. The game disc files and y
 - Depth of field with your choice of blur and focus.
 - Take pictures with START. They are saved in the Gallery.
 
+**Online**
+- Play DOA ONLINE against Xbox 360 consoles and PC players of [Dead or Alive 4 Online](https://github.com/Dwreckgg/doa4-online) (Rev 1 without DashLaunch only).
+- Wear your added costumes. The other players see a normal one.
+- See [the Online page](https://github.com/sheikproject/DOA4Mods/wiki/Online) of the wiki.
+
 **Mod manager for PC**
 - Add, preview, edit and remove mods in Windows, without editing files by hand. See [the mod manager guide](docs/manager.md).
+- Change colors, shine and textures, and make effects.
 - Import costumes and story characters from your own copy of DOA1 Ultimate, DOA2 Ultimate, DOA3 or DOA2 Hard*Core.
 - Install doa4mods in [Dead or Alive 4 Online](https://github.com/Dwreckgg/doa4-online), the PC Recomp of the game.
 
@@ -89,8 +94,9 @@ This way the game loads the plugin by itself. You need [Python](https://www.pyth
 4. Make a folder called `DOA4Mods` in the game folder, next to `default.xex`.
 5. Put `doa4mods.xex` in that folder.
 6. If you used the DashLaunch version before, remove its line from `launch.ini`.
-7. Start the game. The plugin makes a new `doa4lr.ini` in the `DOA4Mods` folder.
-8. Now you can [add mods](#adding-mods).
+7. To play online, also copy `doa4online.xex` to that folder. It needs the original `anm.afs` of the game.
+8. Start the game. The plugin makes a new `doa4lr.ini` in the `DOA4Mods` folder.
+9. Now you can [add mods](#adding-mods).
 
 ### Xenia
 
@@ -188,8 +194,7 @@ New to it? The [Blender plugin wiki](https://github.com/sheikproject/Various-Ble
 | Main menu | Y | What's new and updates (Rev 1 only) |
 | Main menu | LB, RB | Change the mod in the new mods window (Rev 1 only) |
 | Main menu | X | Open that mod in the Mods menu (Rev 1 only) |
-| Character select | LB | Alpha Editor |
-| Character select | RB | Material Editor |
+| Character select in an online lobby | LB, RB | Choose one of your added costumes |
 | During a match | START, then Photo Mode | Open Photo Mode |
 | During a match | Click both sticks | Open or close Photo Mode |
 
@@ -238,5 +243,7 @@ This is a fan project. It is not connected to Koei Tecmo, Team Ninja or Microsof
 Made with help from Claude, I tested everything on a real Xbox 360 console, so let me know if it works correctly in Xenia.
 
 The import of DOA2 Ultimate and DOA3 models uses code from [doa4-online](https://github.com/dwreckgg/doa4-online) by dwreckgg, with permission. Thank you!
+
+The online mode is the Xbox 360 client of Dead or Alive 4 Online by Dwreckgg ([MIT license](src/online/LICENSE)), with a few changes. Dwreckgg also runs the server.
 
 The small menu font is DejaVu Sans Bold ([license](https://dejavu-fonts.github.io/License.html)).
