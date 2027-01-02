@@ -112,11 +112,11 @@ alpha_aura = 0.4 0.1 0.3 10
 | `alpha_tint` | Body color: red, green, blue |
 | `alpha_aura` | Glow color: red, green, blue, and how strong it is. The normal strength is 10 |
 
-It is easier to make these in the game. Press LB on the character select screen to open the Alpha Editor.
+It is easier to choose the colors in the Alpha Editor of the [mod manager](manager.md).
 
 ## Shine
 
-The Material Editor (RB on the character select screen) saves its changes as `material` lines. You do not need to write them by hand.
+Some costumes have `material` lines. They change the shine of its parts, and you do not need to write them by hand. To change the shine of a costume, use the Model Editor of the [mod manager](manager.md).
 
 ## Stages
 
