@@ -1,5 +1,14 @@
 # Changes
 
+## 1.34
+- New online mode: play DOA ONLINE against other Xbox 360 consoles and against PC players of Dead or Alive 4 Online, by Dwreckgg. It needs the version without DashLaunch and the file doa4online.xex from its zip, in your DOA4Mods folder.
+- Online: wear your added costumes in Single Battle and Team Battle. Press LB or RB on the character select screen. Only you see them.
+- Online: see the rankings of the server. Your own scores are not sent yet.
+- The Alpha Editor and the Material Editor are no longer on the character select screen. Use the ones in the mod manager. The looks you already saved still work.
+- Fixed a crash while the Gallery loads its pictures.
+- PC Recomp: fixed doa4mods not loading when Helena's opera dress, Kokoro's kimonos or Christie's cutscene costume was on in the Recomp's Extras. doa4mods turns them off there. To use these costumes, turn on Unplayable Costumes in the doa4mods settings.
+- PC Recomp: to play DOA ONLINE, start the game with --no-doa4mods. You no longer need to remove doa4mods first.
+
 ## 1.33
 - Photo Mode is now in the Pause Menu. Clicking both sticks still opens it too (Rev 1 only).
 - Photo Mode: fixed depth of field, which did nothing. You can set the blur and the focus, and the pictures you take have them too.
